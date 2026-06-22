@@ -21,3 +21,4 @@ dist/
 build/
 *.whl
 .uploads/
+output/

@@ -18,7 +18,9 @@ IOPAINT_API = "http://127.0.0.1:8080"
 PORT = 8765
 SCRIPT_DIR = Path(__file__).parent.absolute()
 UPLOAD_DIR = SCRIPT_DIR / ".uploads"
+OUTPUT_DIR = SCRIPT_DIR / "output"
 UPLOAD_DIR.mkdir(exist_ok=True)
+OUTPUT_DIR.mkdir(exist_ok=True)
 
 def imwrite_safe(path, img, params=None):
     """cv2.imwrite 替代版，避免 Windows 中文路径静默失败"""
@@ -396,8 +398,8 @@ async function startProcess() {
             statusEl.textContent = 'Processing ' + p.pct + '%';
             if (p.pct >= 100) {
                 evt.close();
-                statusEl.textContent = 'Done! Output: ' + data.output;
-                document.getElementById('progText').textContent = 'Done - ' + data.output;
+                statusEl.textContent = 'Done! Saved: output/' + data.output;
+                document.getElementById('progText').textContent = 'Done -> output/' + data.output;
                 resetBtn();
             }
         };
@@ -503,7 +505,7 @@ async def process_video(request: Request):
         # Binarize mask
         _, mask_img = cv2.threshold(mask_img, 32, 255, cv2.THRESH_BINARY)
 
-        output_video = str(UPLOAD_DIR / f"{Path(filename).stem}_clean.mp4")
+        output_video = str(OUTPUT_DIR / f"{Path(filename).stem}_clean.mp4")
         job_id = uuid.uuid4().hex[:12]
         current_job["running"] = True
         current_job["progress"] = 0
@@ -517,7 +519,7 @@ async def process_video(request: Request):
                 current_job["running"] = False
 
         threading.Thread(target=bg_process, daemon=True).start()
-        return {"job_id": job_id, "output": str(Path(output_video).name)}
+        return {"job_id": job_id, "output": str(Path(output_video).name), "output_dir": str(OUTPUT_DIR)}
 
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
