@@ -20,6 +20,15 @@ SCRIPT_DIR = Path(__file__).parent.absolute()
 UPLOAD_DIR = SCRIPT_DIR / ".uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
+def imwrite_safe(path, img, params=None):
+    """cv2.imwrite 替代版，避免 Windows 中文路径静默失败"""
+    import os as _os
+    ext = _os.path.splitext(str(path))[1]
+    ok, buf = cv2.imencode(ext, img, params or [])
+    if ok:
+        Path(path).write_bytes(buf.tobytes())
+    return ok
+
 current_job = {"running": False, "progress": 0, "total": 0, "msg": "{}"}
 video_cache = {}
 frames_cache = {}
@@ -439,7 +448,7 @@ async def upload_video(video: UploadFile = File(...)):
 
         # Save first frame
         frame_path = UPLOAD_DIR / f"{filename}_frame.jpg"
-        cv2.imwrite(str(frame_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        imwrite_safe(str(frame_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
         video_cache[filename] = {
             "path": str(filepath),
@@ -527,10 +536,10 @@ def _process_frames(input_video, output_video, mask_img, fps, total_frames):
         result = call_inpaint(frame, mask_img)
         out_path = os.path.join(frame_dir, f"f{i:08d}.png")
         if result is not None:
-            cv2.imwrite(out_path, result)
+            imwrite_safe(out_path, result)
             ok += 1
         else:
-            cv2.imwrite(out_path, frame)
+            imwrite_safe(out_path, frame)
             fail += 1
 
         pct = int((i + 1) / total_frames * 100)
