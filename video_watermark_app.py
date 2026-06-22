@@ -31,9 +31,105 @@ def imwrite_safe(path, img, params=None):
 current_job = {"running": False, "progress": 0, "total": 0, "msg": "{}"}
 video_cache = {}
 
+# ==== v4: 多次编辑状态 ====
+PROCESSED_DIR = SCRIPT_DIR / "processed_frames"
+PROCESSED_DIR.mkdir(exist_ok=True)
+# frame_overrides[filename][frame_num] = [(edit_id, png_path), ...]  堆栈，最新编辑在最后
+frame_overrides: dict = {}
+# session_edits[filename] = [{id, start_frame, end_frame, start_time, end_time, timestamp, frame_count}]
+session_edits: dict = {}
+# 按 job_id 隔离的进度跟踪
+apply_jobs: dict = {}
+export_jobs: dict = {}
+
+def _init_session(filename):
+    """确保编辑会话存在"""
+    if filename not in frame_overrides:
+        frame_overrides[filename] = {}
+    if filename not in session_edits:
+        session_edits[filename] = []
+    store_dir = PROCESSED_DIR / Path(filename).stem
+    store_dir.mkdir(exist_ok=True)
+    return store_dir
+
+def _apply_frames(input_video, mask_img, fps, start_frame, end_frame,
+                  filename, edit_id, store_dir, job_id):
+    """处理帧写入持久目录，逐帧更新 frame_overrides"""
+    cap = cv2.VideoCapture(input_video)
+    total = end_frame - start_frame
+    ok = 0; fail = 0
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+    for i in range(total):
+        ret, frame = cap.read()
+        if not ret: break
+        result = call_inpaint(frame, mask_img)
+        fn = start_frame + i
+        out_path = str(store_dir / f"frame_{fn:08d}.png")
+        if result is not None:
+            imwrite_safe(out_path, result); ok += 1
+        else:
+            imwrite_safe(out_path, frame); fail += 1
+        if fn not in frame_overrides[filename]:
+            frame_overrides[filename][fn] = []
+        frame_overrides[filename][fn].append((edit_id, out_path))
+        pct = int((i + 1) / total * 100)
+        apply_jobs[job_id]["progress"] = pct
+        apply_jobs[job_id]["msg"] = json.dumps({"current": i+1, "total": total, "pct": pct, "ok": ok, "fail": fail})
+    cap.release()
+    apply_jobs[job_id]["progress"] = 100
+    apply_jobs[job_id]["msg"] = json.dumps({"current": total, "total": total, "pct": 100, "ok": ok, "fail": fail})
+    apply_jobs[job_id]["running"] = False
+
+def _compose_export(input_video, output_video, filename, width, height, fps, total_frames, job_id):
+    """合成最终视频：有 override 用 override，否则读原始帧"""
+    compose_dir = tempfile.mkdtemp(prefix="vwr_export_")
+    overrides = frame_overrides.get(filename, {})
+    cap = cv2.VideoCapture(input_video)
+    ok = 0; fail = 0
+    for fn in range(total_frames):
+        if fn in overrides and len(overrides[fn]) > 0:
+            src = overrides[fn][-1][1]
+            if os.path.exists(src):
+                shutil.copy2(src, os.path.join(compose_dir, f"f{fn:08d}.png"))
+                ok += 1
+                if fn % 30 == 0:
+                    pct = int((fn + 1) / total_frames * 100)
+                    export_jobs[job_id]["progress"] = pct
+                    export_jobs[job_id]["msg"] = json.dumps({"current": fn+1, "total": total_frames, "pct": pct, "ok": ok, "fail": fail})
+                continue
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fn)
+        ret, frame = cap.read()
+        if ret:
+            imwrite_safe(os.path.join(compose_dir, f"f{fn:08d}.png"), frame)
+            ok += 1
+        else:
+            fail += 1
+        if fn % 30 == 0:
+            pct = int((fn + 1) / total_frames * 100)
+            export_jobs[job_id]["progress"] = pct
+            export_jobs[job_id]["msg"] = json.dumps({"current": fn+1, "total": total_frames, "pct": pct, "ok": ok, "fail": fail})
+    cap.release()
+    # FFmpeg 合成
+    frames_pattern = os.path.join(compose_dir, "f%08d.png")
+    audio_temp = os.path.join(compose_dir, "audio.aac")
+    dur = total_frames / fps
+    subprocess.run(["ffmpeg","-y","-i",input_video,"-t",str(dur),"-vn","-acodec","aac",audio_temp], capture_output=True)
+    has_audio = os.path.exists(audio_temp) and os.path.getsize(audio_temp) > 100
+    cmd = ["ffmpeg","-y","-framerate",str(fps),"-i",frames_pattern]
+    if has_audio: cmd += ["-i",audio_temp]
+    cmd += ["-c:v","libx264","-pix_fmt","yuv420p","-crf","18","-preset","medium","-frames:v",str(total_frames)]
+    if has_audio: cmd += ["-c:a","aac","-shortest","-map","0:v:0","-map","1:a:0"]
+    else: cmd += ["-an"]
+    cmd.append(output_video)
+    subprocess.run(cmd, capture_output=True)
+    shutil.rmtree(compose_dir, ignore_errors=True)
+    export_jobs[job_id]["progress"] = 100
+    export_jobs[job_id]["msg"] = json.dumps({"current": total_frames, "total": total_frames, "pct": 100, "ok": ok, "fail": fail})
+    export_jobs[job_id]["running"] = False
+
 app = FastAPI(title="Video Watermark Remover")
 
-# ==================== 前端 HTML (全中文) ====================
+# ==================== 前端 HTML (v4: 多次编辑) ====================
 HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -122,19 +218,26 @@ input[type=file]:hover{border-color:#e94560}
         </div>
         <div style="font-size:10px;color:#666">留空=处理整段视频</div>
 
-        <button class="btn btn-primary" id="btnProcess" onclick="startProcess()" disabled>🚀 开始去除水印</button>
+        <button class="btn btn-primary" id="btnApply" onclick="applyEdit()" disabled>🎯 应用到片段</button>
+        <button class="btn" id="btnExport" onclick="exportVideo()" disabled style="background:#0f3460;color:#4ecca3">📦 导出完整视频</button>
+        <button class="btn" id="btnReset" onclick="resetEdits()" disabled style="background:#2a1a1a;color:#e94560;font-size:11px;padding:5px">🗑 清除所有编辑</button>
 
         <div class="progress-bar"><div class="progress-fill" id="progFill"></div></div>
         <div class="progress-text" id="progText" style="font-size:11px;color:#888;text-align:center">等待开始...</div>
 
+        <label style="margin-top:4px">📋 编辑历史</label>
+        <div id="editHistoryList" style="font-size:10px;color:#888;max-height:160px;overflow-y:auto">
+            <span style="color:#555">暂无编辑记录</span>
+        </div>
+
         <div class="tip">
             <strong>使用说明：</strong><br>
-            ① 上传视频<br>
-            ② 拖动下方时间轴到任意位置<br>
-            ③ 用画笔在水印区域涂抹<br>
-            ④ 用橡皮修正边缘<br>
-            ⑤ 设置处理范围（可选）<br>
-            ⑥ 点击「开始去除水印」<br><br>
+            ① 上传视频 → 拖动时间轴<br>
+            ② 用画笔涂抹水印区域<br>
+            ③ 设置处理范围 → 点「应用到片段」<br>
+            ④ 移动到其他位置，重复②③<br>
+            ⑤ 拖动时间轴预览所有编辑<br>
+            ⑥ 满意后点「导出完整视频」<br><br>
             <strong>快捷键：</strong>
             B=画笔 E=橡皮<br>
             [ / ] = 调大小 Ctrl+C=清除
@@ -171,6 +274,10 @@ input[type=file]:hover{border-color:#e94560}
                 <span style="flex:1"></span>
                 <button class="btn-go" onclick="setRangeFromCurrent()" style="background:#0f3460">📍 设为处理起点</button>
             </div>
+            <!-- 已处理片段色条 -->
+            <div id="timelineSegments" style="position:relative;height:6px;background:#1a1a2e;border-radius:3px;overflow:hidden;margin-top:2px">
+                <div id="segmentBar" style="position:absolute;top:0;left:0;height:100%;width:100%"></div>
+            </div>
         </div>
     </div>
 </div>
@@ -189,6 +296,11 @@ var videoFrames = 0;
 var currentTime = 0;         // 当前显示帧的时间(秒)
 var canvas = document.getElementById('canvas');
 var ctx = canvas.getContext('2d');
+// v4: 多次编辑状态
+var edits = [];
+var hasEdits = false;
+var isApplying = false;
+var isExporting = false;
 
 // 初始画布
 canvas.width = 640; canvas.height = 360;
@@ -276,8 +388,9 @@ async function loadVideo(input){
         // 加载首帧
         await seekToTime(0);
 
-        document.getElementById('btnProcess').disabled = false;
+        document.getElementById('btnApply').disabled = false;
         document.getElementById('status').textContent = '✅ 就绪 — 请在水印区域涂抹标记';
+        refreshEditHistory();
     }catch(e){
         document.getElementById('status').textContent = '❌ 上传失败: '+e.message;
     }
@@ -396,43 +509,13 @@ function parseTimeToSec(str){
     return parseFloat(str);
 }
 
-async function startProcess(){
-    if(!maskData || !frameImage) return;
+// ==================== v4: 应用编辑、导出、撤销 ====================
 
-    // 检查遮罩是否有内容
-    var hasMask=false;
-    for(var i=3; i<maskData.data.length; i+=4){ if(maskData.data[i]>128){ hasMask=true; break; } }
-    if(!hasMask){ alert('请先在画面上涂抹水印位置（红色区域）！'); return; }
-
-    // 解析时间范围
-    var startStr = document.getElementById('rangeStart').value.trim();
-    var endStr = document.getElementById('rangeEnd').value.trim();
-    var startSec = startStr ? parseTimeToSec(startStr) : 0;
-    var endSec = endStr ? parseTimeToSec(endStr) : videoDuration;
-    if(startSec == null) startSec = 0;
-    if(endSec == null) endSec = videoDuration;
-    startSec = Math.max(0, Math.min(startSec, videoDuration));
-    endSec = Math.max(startSec, Math.min(endSec, videoDuration));
-
-    var startFrame = Math.floor(startSec * videoFps);
-    var endFrame = Math.floor(endSec * videoFps);
-    if(endFrame > videoFrames) endFrame = videoFrames;
-
-    if(!confirm('将从 '+formatTime(startSec)+' 处理到 '+formatTime(endSec)
-        +'（共 '+(endFrame-startFrame)+' 帧），确认开始？\\n\\n水印区域 = 画布上的红色标记')) return;
-
-    var btn=document.getElementById('btnProcess'), statusEl=document.getElementById('status');
-    btn.disabled=true; btn.textContent='⏳ 处理中...';
-    statusEl.textContent='⏳ 正在逐帧处理...';
-    document.getElementById('progText').textContent = '准备中...';
-
-    // 遮罩→base64 (注意: maskData只有alpha通道有值,RGB全是0)
-    // 必须构造白色=遮罩区域、黑色=保留区域的可见PNG
+// 构建遮罩 PNG data URI（共用）
+function buildMaskB64(){
     var tmp=document.createElement('canvas'); tmp.width=canvas.width; tmp.height=canvas.height;
     var tctx=tmp.getContext('2d');
-    // 先填黑色背景
     tctx.fillStyle='#000'; tctx.fillRect(0,0,tmp.width,tmp.height);
-    // 创建新的ImageData把alpha>128的区域变白色
     var visMask = tctx.createImageData(tmp.width, tmp.height);
     for(var i=0; i<maskData.data.length; i+=4){
         if(maskData.data[i+3] > 128){
@@ -442,36 +525,178 @@ async function startProcess(){
         }
     }
     tctx.putImageData(visMask, 0, 0);
-    var maskB64=tmp.toDataURL('image/png');
+    return tmp.toDataURL('image/png');
+}
 
+function getFrameRange(){
+    var startStr = document.getElementById('rangeStart').value.trim();
+    var endStr = document.getElementById('rangeEnd').value.trim();
+    var startSec = startStr ? parseTimeToSec(startStr) : currentTime;
+    var endSec = endStr ? parseTimeToSec(endStr) : Math.min(currentTime+2, videoDuration);
+    if(startSec == null) startSec = currentTime;
+    if(endSec == null) endSec = Math.min(currentTime+2, videoDuration);
+    startSec = Math.max(0, Math.min(startSec, videoDuration));
+    endSec = Math.max(startSec, Math.min(endSec, videoDuration));
+    var sf = Math.floor(startSec * videoFps);
+    var ef = Math.floor(endSec * videoFps);
+    if(ef > videoFrames) ef = videoFrames;
+    if(sf >= ef) ef = sf + 1;
+    return {startSec:startSec, endSec:endSec, startFrame:sf, endFrame:ef};
+}
+
+async function applyEdit(){
+    if(!maskData || !frameImage) return;
+    if(isApplying){ alert('已有处理任务进行中，请等待完成'); return;
+    }
+
+    var hasMask=false;
+    for(var i=3; i<maskData.data.length; i+=4){ if(maskData.data[i]>128){ hasMask=true; break; } }
+    if(!hasMask){ alert('请先在画面上涂抹水印位置（红色区域）！'); return; }
+
+    var r = getFrameRange();
+    if(!confirm('将对 '+formatTime(r.startSec)+' 到 '+formatTime(r.endSec)
+        +'（'+(r.endFrame-r.startFrame)+' 帧）应用当前遮罩，确认？')) return;
+
+    var btn=document.getElementById('btnApply'), statusEl=document.getElementById('status');
+    btn.disabled=true; btn.textContent='⏳ 处理中...'; isApplying=true;
+    statusEl.textContent='⏳ 正在处理片段...';
+    document.getElementById('progText').textContent='准备中...';
+
+    var maskB64 = buildMaskB64();
     try{
-        var resp=await fetch('/api/process',{
+        var resp=await fetch('/api/apply',{
             method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({filename:videoFilename, mask:maskB64, start_frame:startFrame, end_frame:endFrame})
+            body:JSON.stringify({filename:videoFilename, mask:maskB64, start_frame:r.startFrame, end_frame:r.endFrame})
         });
         var data=await resp.json();
-        if(data.error){ alert('处理失败: '+data.error); resetBtn(); return; }
+        if(data.error){ alert('应用失败: '+data.error); resetApplyBtn(); return; }
 
-        var evt=new EventSource('/api/progress/'+data.job_id);
+        var evt=new EventSource('/api/progress/apply/'+data.job_id);
         evt.onmessage=function(e){
             var p=JSON.parse(e.data);
             document.getElementById('progFill').style.width=p.pct+'%';
-            document.getElementById('progText').textContent=p.current+'/'+p.total+' 帧  成功:'+p.ok+'  失败:'+p.fail;
-            statusEl.textContent='⏳ 处理中 '+p.pct+'%';
+            document.getElementById('progText').textContent=p.current+'/'+p.total+' 帧';
             if(p.pct>=100){
                 evt.close();
-                statusEl.textContent='✅ 完成！保存至: output/'+data.output;
-                document.getElementById('progText').textContent='✅ 完成 → output/'+data.output;
-                resetBtn();
+                statusEl.textContent='✅ 片段已处理！拖动时间轴预览效果';
+                document.getElementById('progText').textContent='✅ 完成，可继续编辑或导出';
+                resetApplyBtn();
+                refreshEditHistory(); renderTimelineSegments();
+                document.getElementById('btnExport').disabled=false;
+                document.getElementById('btnReset').disabled=false;
+                // 刷新当前帧显示
+                seekToTime(currentTime);
             }
         };
-        evt.onerror=function(){ evt.close(); resetBtn(); };
-    }catch(e){ alert('请求失败: '+e); resetBtn(); }
+        evt.onerror=function(){ evt.close(); resetApplyBtn(); };
+    }catch(e){ alert('请求失败: '+e); resetApplyBtn(); }
 }
 
-function resetBtn(){
-    var btn=document.getElementById('btnProcess');
-    btn.disabled=false; btn.textContent='🚀 开始去除水印';
+function resetApplyBtn(){
+    document.getElementById('btnApply').disabled=false;
+    document.getElementById('btnApply').textContent='🎯 应用到片段';
+    isApplying=false;
+}
+
+async function exportVideo(){
+    if(isExporting) return;
+    if(!confirm('将合成所有编辑生成完整视频，确认导出？')) return;
+    var btn=document.getElementById('btnExport'), statusEl=document.getElementById('status');
+    btn.disabled=true; btn.textContent='⏳ 导出中...'; isExporting=true;
+    statusEl.textContent='⏳ 正在合成导出...';
+    document.getElementById('progText').textContent='准备中...';
+    try{
+        var resp=await fetch('/api/export',{
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({filename:videoFilename})
+        });
+        var data=await resp.json();
+        if(data.error){ alert('导出失败: '+data.error); resetExportBtn(); return; }
+        var evt=new EventSource('/api/progress/export/'+data.job_id);
+        evt.onmessage=function(e){
+            var p=JSON.parse(e.data);
+            document.getElementById('progFill').style.width=p.pct+'%';
+            document.getElementById('progText').textContent=p.current+'/'+p.total+' 帧';
+            if(p.pct>=100){
+                evt.close();
+                statusEl.textContent='✅ 导出完成！output/'+data.output;
+                document.getElementById('progText').textContent='✅ 完成 → output/'+data.output;
+                resetExportBtn();
+            }
+        };
+        evt.onerror=function(){ evt.close(); resetExportBtn(); };
+    }catch(e){ alert('请求失败: '+e); resetExportBtn(); }
+}
+
+function resetExportBtn(){
+    document.getElementById('btnExport').disabled=false;
+    document.getElementById('btnExport').textContent='📦 导出完整视频';
+    isExporting=false;
+}
+
+async function refreshEditHistory(){
+    try{
+        var resp=await fetch('/api/edits/'+videoFilename);
+        var d=await resp.json();
+        edits=d.edits; hasEdits=edits.length>0;
+        renderEditHistoryPanel(); renderTimelineSegments();
+        document.getElementById('btnExport').disabled=!hasEdits;
+        document.getElementById('btnReset').disabled=!hasEdits;
+    }catch(e){}
+}
+
+function renderEditHistoryPanel(){
+    var c=document.getElementById('editHistoryList');
+    if(!edits.length){ c.innerHTML='<span style="color:#555">暂无编辑记录</span>'; return; }
+    var h='';
+    for(var i=edits.length-1; i>=0; i--){
+        var e=edits[i];
+        h+='<div style="display:flex;justify-content:space-between;align-items:center;padding:2px 0;border-bottom:1px solid #1a1a2e">';
+        h+='<span style="font-size:10px">#'+(i+1)+' '+formatTime(e.start_time)+'-'+formatTime(e.end_time)+' ('+e.frame_count+'帧)</span>';
+        h+='<button onclick="undoEdit(\''+e.id+'\')" style="background:#e94560;color:#fff;border:none;padding:1px 5px;border-radius:3px;font-size:9px;cursor:pointer">↩撤销</button>';
+        h+='</div>';
+    }
+    c.innerHTML=h;
+}
+
+async function undoEdit(eid){
+    if(!confirm('撤销此编辑？该片段将恢复原始状态。')) return;
+    try{
+        var resp=await fetch('/api/undo/'+videoFilename+'/'+eid,{method:'POST'});
+        var d=await resp.json();
+        if(d.error){ alert('撤销失败: '+d.error); return; }
+        refreshEditHistory(); renderTimelineSegments();
+        seekToTime(currentTime);
+        document.getElementById('status').textContent='↩ 编辑已撤销';
+    }catch(e){ alert('请求失败: '+e); }
+}
+
+async function resetEdits(){
+    if(!confirm('清除所有编辑？所有处理过的帧将丢失！')) return;
+    try{
+        await fetch('/api/reset/'+videoFilename,{method:'POST'});
+        edits=[]; hasEdits=false;
+        renderEditHistoryPanel(); renderTimelineSegments();
+        seekToTime(currentTime);
+        document.getElementById('btnExport').disabled=true;
+        document.getElementById('btnReset').disabled=true;
+        document.getElementById('status').textContent='🗑 所有编辑已清除';
+    }catch(e){ alert('请求失败: '+e); }
+}
+
+function renderTimelineSegments(){
+    var bar=document.getElementById('segmentBar');
+    if(!edits.length){ bar.innerHTML=''; return; }
+    var h='';
+    for(var i=0; i<edits.length; i++){
+        var e=edits[i];
+        var lp=(e.start_time/videoDuration)*100;
+        var wp=((e.end_time-e.start_time)/videoDuration)*100;
+        h+='<div style="position:absolute;left:'+lp+'%;width:'
+          +wp+'%;height:100%;background:#4ecca3;opacity:0.6;border-radius:1px"'
+          +' title="编辑#'+(i+1)+': '+formatTime(e.start_time)+'-'+formatTime(e.end_time)+'"></div>';
+    }
+    bar.innerHTML=h;
 }
 </script>
 </body>
@@ -532,22 +757,35 @@ async def upload_video(video: UploadFile = File(...)):
 
 @app.get("/api/seek/{filename}/{seconds}")
 async def seek_frame(filename: str, seconds: float):
-    """获取视频指定时间的帧图片"""
+    """获取视频指定时间的帧图片（v4: 优先返回已处理帧）"""
     if filename not in video_cache:
         return JSONResponse({"error": "视频未找到，请重新上传"}, status_code=404)
 
     info = video_cache[filename]
+
+    # ==== v4: 检查是否有已处理的覆盖帧 ====
+    frame_num = int(seconds * info["fps"])
+    overrides = frame_overrides.get(filename, {})
+    if frame_num in overrides and len(overrides[frame_num]) > 0:
+        png_path = overrides[frame_num][-1][1]  # 堆栈顶 = 最新编辑
+        if os.path.exists(png_path):
+            return Response(Path(png_path).read_bytes(), media_type="image/png")
+        else:
+            # 文件丢失则清理引用
+            overrides[frame_num].pop()
+            if not overrides[frame_num]:
+                del overrides[frame_num]
+
+    # ==== 回退：读原始视频 ====
     cap = cv2.VideoCapture(info["path"])
     if not cap.isOpened():
         return JSONResponse({"error": "无法打开视频"}, status_code=500)
 
-    # 定位到指定秒
     cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
     ret, frame = cap.read()
     cap.release()
 
     if not ret:
-        # 回退到开头
         cap = cv2.VideoCapture(info["path"])
         cap.set(cv2.CAP_PROP_POS_MSEC, 0)
         ret, frame = cap.read()
@@ -664,6 +902,128 @@ async def stream_progress(job_id: str):
             if not current_job.get("running"): break
             await asyncio.sleep(0.5)
     return StreamingResponse(generate(), media_type="text/event-stream")
+
+# ==================== v4 新端点 ====================
+
+@app.post("/api/apply")
+async def apply_edit(request: Request):
+    """处理片段并存储到 processed_frames，不导出"""
+    try:
+        body = await request.json()
+        filename = body["filename"]
+        mask_b64 = body["mask"]
+        start_frame = body.get("start_frame", 0)
+        end_frame = body.get("end_frame", None)
+
+        if filename not in video_cache:
+            return JSONResponse({"error": "视频未找到，请重新上传"}, status_code=400)
+
+        info = video_cache[filename]
+        width, height = info["width"], info["height"]
+        fps = info["fps"]
+        if end_frame is None: end_frame = info["frames"]
+
+        mask_b64_data = mask_b64.split(",", 1)[-1]
+        mask_bytes = base64.b64decode(mask_b64_data)
+        mask_arr = np.frombuffer(mask_bytes, np.uint8)
+        mask_img = cv2.imdecode(mask_arr, cv2.IMREAD_GRAYSCALE)
+        if mask_img is None:
+            return JSONResponse({"error": "遮罩解码失败"}, status_code=400)
+        if mask_img.shape[:2] != (height, width):
+            mask_img = cv2.resize(mask_img, (width, height))
+        _, mask_img = cv2.threshold(mask_img, 32, 255, cv2.THRESH_BINARY)
+
+        store_dir = _init_session(filename)
+        edit_id = uuid.uuid4().hex[:12]
+        job_id = uuid.uuid4().hex[:12]
+
+        entry = {"id": edit_id, "start_frame": start_frame, "end_frame": end_frame,
+                 "start_time": round(start_frame/fps,2), "end_time": round(end_frame/fps,2),
+                 "timestamp": time.strftime("%H:%M:%S"), "frame_count": end_frame-start_frame}
+        session_edits[filename].append(entry)
+
+        apply_jobs[job_id] = {"running": True, "progress": 0, "total": end_frame-start_frame,
+                              "msg": json.dumps({"current":0,"total":end_frame-start_frame,"pct":0,"ok":0,"fail":0}),
+                              "filename": filename, "edit_id": edit_id}
+
+        def bg(): _apply_frames(info["path"], mask_img, fps, start_frame, end_frame,
+                                filename, edit_id, store_dir, job_id)
+        threading.Thread(target=bg, daemon=True).start()
+
+        return {"edit_id": edit_id, "job_id": job_id, "start_frame": start_frame,
+                "end_frame": end_frame, "start_time": entry["start_time"],
+                "end_time": entry["end_time"], "frame_count": end_frame-start_frame}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+@app.post("/api/export")
+async def export_video(request: Request):
+    """合成最终视频：合并所有编辑 + 原帧"""
+    try:
+        body = await request.json()
+        filename = body["filename"]
+        if filename not in video_cache:
+            return JSONResponse({"error": "视频未找到"}, status_code=400)
+        info = video_cache[filename]
+        output_file = f"{Path(filename).stem}_clean.mp4"
+        output_video = str(OUTPUT_DIR / output_file)
+        job_id = uuid.uuid4().hex[:12]
+        total = info["frames"]
+        export_jobs[job_id] = {"running": True, "progress": 0, "total": total,
+                               "msg": json.dumps({"current":0,"total":total,"pct":0,"ok":0,"fail":0}),
+                               "filename": filename}
+        def bg(): _compose_export(info["path"], output_video, filename,
+                                  info["width"], info["height"], info["fps"], total, job_id)
+        threading.Thread(target=bg, daemon=True).start()
+        return {"job_id": job_id, "output": output_file}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+@app.get("/api/edits/{filename}")
+async def list_edits(filename: str):
+    return {"edits": session_edits.get(filename, []), "count": len(session_edits.get(filename, []))}
+
+@app.post("/api/undo/{filename}/{edit_id}")
+async def undo_edit(filename: str, edit_id: str):
+    if filename not in session_edits:
+        return JSONResponse({"error": "没有编辑记录"}, status_code=404)
+    target = None
+    for e in session_edits[filename]:
+        if e["id"] == edit_id: target = e; break
+    if target is None: return JSONResponse({"error": "编辑未找到"}, status_code=404)
+    session_edits[filename].remove(target)
+    overrides = frame_overrides.get(filename, {})
+    store_dir = PROCESSED_DIR / Path(filename).stem
+    for fn in range(target["start_frame"], target["end_frame"]):
+        if fn in overrides:
+            overrides[fn] = [(eid, p) for (eid, p) in overrides[fn] if eid != edit_id]
+            if not overrides[fn]:
+                del overrides[fn]
+                p = store_dir / f"frame_{fn:08d}.png"
+                if p.exists(): p.unlink()
+    return {"success": True, "remaining": session_edits[filename]}
+
+@app.post("/api/reset/{filename}")
+async def reset_session(filename: str):
+    frame_overrides.pop(filename, None)
+    session_edits.pop(filename, None)
+    d = PROCESSED_DIR / Path(filename).stem
+    if d.exists(): shutil.rmtree(d, ignore_errors=True)
+    return {"success": True}
+
+@app.get("/api/progress/{job_type}/{job_id}")
+async def stream_progress_v4(job_type: str, job_id: str):
+    store = apply_jobs if job_type == "apply" else export_jobs
+    if job_id not in store: return JSONResponse({"error": "任务未找到"}, status_code=404)
+    async def gen():
+        job = store[job_id]; last = -1
+        while True:
+            pct = job["progress"]
+            if pct != last: last = pct; yield f"data: {job['msg']}\n\n"
+            if pct >= 100: break
+            if not job.get("running"): break
+            await asyncio.sleep(0.5)
+    return StreamingResponse(gen(), media_type="text/event-stream")
 
 def call_inpaint(frame_bgr, mask):
     try:
