@@ -336,4 +336,18 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        # 双击运行时的友好提示
+        print("\n" + "=" * 50)
+        print("  ⚠ 这是命令行工具，请用「视频去水印.bat」启动")
+        print("=" * 50)
+        print("\n  用法: python video_watermark_remove.py <视频> <水印区域>")
+        print("\n  示例:")
+        print("    python video_watermark_remove.py input.mp4 10,10,200,50")
+        print("    python video_watermark_remove.py input.mp4 topleft:180,60")
+        print("    python video_watermark_remove.py input.mp4 mask:watermark.png")
+        print("\n  或直接双击「视频去水印.bat」按提示操作")
+        print()
+        input("按 Enter 键退出...")
+        sys.exit(0)
     main()
