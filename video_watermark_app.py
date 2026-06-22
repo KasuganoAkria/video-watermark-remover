@@ -419,7 +419,7 @@ async function startProcess(){
     if(endFrame > videoFrames) endFrame = videoFrames;
 
     if(!confirm('将从 '+formatTime(startSec)+' 处理到 '+formatTime(endSec)
-        +'（共 '+(endFrame-startFrame)+' 帧），确认开始？\n\n水印区域 = 画布上的红色标记')) return;
+        +'（共 '+(endFrame-startFrame)+' 帧），确认开始？\\n\\n水印区域 = 画布上的红色标记')) return;
 
     var btn=document.getElementById('btnProcess'), statusEl=document.getElementById('status');
     btn.disabled=true; btn.textContent='⏳ 处理中...';
