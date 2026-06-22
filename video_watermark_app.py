@@ -1,13 +1,12 @@
 """
-视频水印去除 — 交互式 Web 工具 (v2)
-====================================
-双击 视频去水印.bat 启动，浏览器打开交互页面
+视频水印去除 — 交互式 Web 工具 (v3)
+=====中文界面 + 时间轴拖动 + GPU加速=====
+双击 视频去水印.bat 启动
 """
 
-import io, os, sys, json, base64, signal, subprocess
+import io, os, sys, json, base64, subprocess
 import tempfile, shutil, uuid, asyncio, threading, time
 from pathlib import Path
-from queue import Queue
 
 import cv2, numpy as np, requests
 from fastapi import FastAPI, UploadFile, File, Request
@@ -23,9 +22,7 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 def imwrite_safe(path, img, params=None):
-    """cv2.imwrite 替代版，避免 Windows 中文路径静默失败"""
-    import os as _os
-    ext = _os.path.splitext(str(path))[1]
+    ext = os.path.splitext(str(path))[1]
     ok, buf = cv2.imencode(ext, img, params or [])
     if ok:
         Path(path).write_bytes(buf.tobytes())
@@ -33,394 +30,442 @@ def imwrite_safe(path, img, params=None):
 
 current_job = {"running": False, "progress": 0, "total": 0, "msg": "{}"}
 video_cache = {}
-frames_cache = {}
 
 app = FastAPI(title="Video Watermark Remover")
 
-# ===== 前端 HTML =====
+# ==================== 前端 HTML (全中文) ====================
 HTML = """<!DOCTYPE html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>视频水印去除工具</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:'Microsoft YaHei','Segoe UI',sans-serif;background:#1a1a2e;color:#eee;min-height:100vh;overflow:hidden}
-.header{background:#16213e;padding:10px 20px;display:flex;align-items:center;gap:12px;border-bottom:2px solid #0f3460;height:50px}
-.header h1{font-size:18px;color:#e94560}
-.header .badge{font-size:11px;background:#0f3460;padding:3px 8px;border-radius:10px;color:#aaa}
-.main{display:flex;height:calc(100vh - 50px)}
-.sidebar{width:250px;min-width:250px;background:#16213e;padding:14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;border-right:1px solid #0f3460}
-.canvas-area{flex:1;display:flex;align-items:center;justify-content:center;background:#2a2a3e;position:relative;overflow:hidden;min-height:300px}
-.canvas-wrap{position:relative;display:flex;align-items:center;justify-content:center}
+body{font-family:'Microsoft YaHei',sans-serif;background:#1a1a2e;color:#eee;min-height:100vh;overflow:hidden}
+/* 顶部栏 */
+.topbar{background:#16213e;padding:8px 20px;display:flex;align-items:center;gap:14px;border-bottom:2px solid #0f3460;height:48px}
+.topbar h1{font-size:17px;color:#e94560;white-space:nowrap}
+.topbar .tag{font-size:10px;background:#0f3460;padding:2px 8px;border-radius:10px;color:#aaa;white-space:nowrap}
+.topbar .status{font-size:12px;color:#4ecca3;flex:1;text-align:right}
+/* 主布局 */
+.main{display:flex;height:calc(100vh - 48px)}
+/* 左侧控制面板 */
+.panel{width:260px;min-width:260px;background:#16213e;padding:12px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;border-right:1px solid #0f3460}
+.panel label{font-size:11px;color:#888;text-transform:uppercase;letter-spacing:1px;font-weight:bold;margin-top:2px}
+/* 右侧画布区+时间轴 */
+.right-area{flex:1;display:flex;flex-direction:column;background:#1e1e36}
+.canvas-area{flex:1;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;min-height:200px}
 canvas{border:1px solid #555;cursor:crosshair;background:#fff;display:block}
-.canvas-placeholder{color:#999;font-size:15px;text-align:center;pointer-events:none;position:absolute}
-.toolbar{display:flex;flex-wrap:wrap;gap:5px}
-.toolbar button{padding:6px 10px;border:1px solid #444;background:#1a1a2e;color:#ccc;border-radius:5px;cursor:pointer;font-size:12px;transition:all .15s}
+.placeholder{color:#777;font-size:15px;text-align:center;pointer-events:none;position:absolute}
+/* 底部时间轴 */
+.timeline-box{background:#16213e;border-top:2px solid #0f3460;padding:10px 20px 14px;display:flex;flex-direction:column;gap:6px}
+.timeline-box.hidden{display:none}
+.timeline-row{display:flex;align-items:center;gap:10px}
+.timeline-row input[type=range]{flex:1;accent-color:#e94560}
+.timeline-time{font-size:11px;color:#aaa;min-width:50px;text-align:center}
+.timeline-range-row{display:flex;align-items:center;gap:8px;font-size:11px;color:#888}
+.timeline-range-row input{width:65px;padding:3px 6px;background:#1a1a2e;border:1px solid #444;border-radius:4px;color:#eee;font-size:11px;text-align:center}
+.timeline-range-row span{color:#666}
+.btn-go{background:#e94560;color:#fff;border:none;padding:4px 12px;border-radius:4px;font-size:11px;cursor:pointer}
+.current-time-label{font-size:13px;color:#e94560;font-weight:bold}
+/* 通用组件 */
+.btn{width:100%;padding:9px;border:none;border-radius:7px;font-size:13px;cursor:pointer;font-weight:bold;transition:.15s}
+.btn-primary{background:#e94560;color:#fff}.btn-primary:hover{background:#ff6b81}.btn-primary:disabled{background:#444;color:#888;cursor:not-allowed}
+.toolbar{display:flex;flex-wrap:wrap;gap:4px}
+.toolbar button{padding:5px 10px;border:1px solid #444;background:#1a1a2e;color:#ccc;border-radius:5px;cursor:pointer;font-size:11px;transition:.15s}
 .toolbar button:hover{background:#0f3460;border-color:#e94560}
 .toolbar button.active{background:#e94560;color:#fff;border-color:#e94560}
-.section-title{font-size:12px;color:#888;text-transform:uppercase;letter-spacing:1px;margin-top:2px;font-weight:bold}
-input[type=range]{width:100%;accent-color:#e94560}
-.input-file{width:100%;padding:8px;background:#1a1a2e;border:1px dashed #555;border-radius:6px;color:#ccc;font-size:12px;cursor:pointer}
-.input-file:hover{border-color:#e94560}
+input[type=range]{accent-color:#e94560}
+input[type=file]{width:100%;padding:7px;background:#1a1a2e;border:1px dashed #555;border-radius:5px;color:#ccc;font-size:11px;cursor:pointer}
+input[type=file]:hover{border-color:#e94560}
 .progress-bar{width:100%;height:5px;background:#0f3460;border-radius:3px;overflow:hidden;margin-top:2px}
 .progress-fill{height:100%;background:#e94560;width:0%;transition:width .3s}
-.progress-text{font-size:11px;color:#888;margin-top:2px;text-align:center}
-.btn-process{width:100%;padding:10px;background:#e94560;color:#fff;border:none;border-radius:8px;font-size:14px;cursor:pointer;font-weight:bold;transition:all .15s}
-.btn-process:hover{background:#ff6b81}
-.btn-process:disabled{background:#444;color:#888;cursor:not-allowed}
-.info-row{display:flex;justify-content:space-between;font-size:12px;color:#888}
-.tip{font-size:11px;color:#888;line-height:1.4;margin-top:4px}
-.status{font-size:12px;color:#4ecca3;text-align:center}
-#sizeVal{font-size:11px;color:#e94560;min-width:30px;display:inline-block}
+.info-row{display:flex;justify-content:space-between;font-size:11px;color:#888}
+.tip{font-size:10px;color:#777;line-height:1.5;margin-top:2px}
 </style>
 </head>
 <body>
 
-<div class="header">
-    <h1>Video Watermark Remover</h1>
-    <span class="badge">RTX 4060 GPU</span>
+<div class="topbar">
+    <h1>🎬 视频水印去除工具</h1>
+    <span class="tag">RTX 4060 GPU</span>
     <span style="flex:1"></span>
-    <span class="status" id="status">Ready - Upload a video</span>
+    <span class="status" id="status">📂 请上传视频文件</span>
 </div>
 
 <div class="main">
-    <div class="sidebar">
-        <span class="section-title">Video File</span>
-        <input type="file" id="videoFile" class="input-file" accept="video/*" onchange="loadVideo(this)">
+    <!-- ===== 左侧面板 ===== -->
+    <div class="panel">
+        <label>📁 视频文件</label>
+        <input type="file" id="videoFile" accept="video/*" onchange="loadVideo(this)">
 
-        <div class="info-row"><span>Resolution:</span><span id="infoRes">-</span></div>
-        <div class="info-row"><span>FPS:</span><span id="infoFps">-</span></div>
-        <div class="info-row"><span>Frames:</span><span id="infoFrames">-</span></div>
+        <div class="info-row"><span>分辨率</span><span id="infoRes">-</span></div>
+        <div class="info-row"><span>帧率</span><span id="infoFps">-</span></div>
+        <div class="info-row"><span>总帧数</span><span id="infoFrames">-</span></div>
+        <div class="info-row"><span>时长</span><span id="infoDuration">-</span></div>
 
-        <span class="section-title">Draw Tools</span>
+        <label>🖌️ 绘制工具</label>
         <div class="toolbar">
-            <button id="btnBrush" class="active" onclick="setTool('brush')">Brush</button>
-            <button id="btnEraser" onclick="setTool('eraser')">Eraser</button>
-            <button onclick="clearMask()">Clear All</button>
+            <button id="btnBrush" class="active" onclick="setTool('brush')">🖊 画笔</button>
+            <button id="btnEraser" onclick="setTool('eraser')">◻ 橡皮</button>
+            <button onclick="clearMask()">🗑 清除遮罩</button>
         </div>
-        <span style="font-size:11px;color:#888">Brush size: <span id="sizeVal">40</span>px</span>
+        <span style="font-size:10px;color:#888">画笔大小: <span id="sizeVal" style="color:#e94560">40</span> 像素</span>
         <input type="range" id="brushSize" min="5" max="200" value="40" oninput="updateBrushSize()">
 
-        <span class="section-title">Process</span>
-        <button class="btn-process" id="btnProcess" onclick="startProcess()" disabled>Start Remove Watermark</button>
+        <label>🎯 处理范围</label>
+        <div style="display:flex;gap:4px;align-items:center;font-size:11px;color:#888">
+            <span>从</span><input id="rangeStart" value="0" style="width:55px;padding:3px 5px;background:#1a1a2e;border:1px solid #444;border-radius:4px;color:#eee;font-size:11px;text-align:center">
+            <span>秒到</span><input id="rangeEnd" value="" style="width:55px;padding:3px 5px;background:#1a1a2e;border:1px solid #444;border-radius:4px;color:#eee;font-size:11px;text-align:center">
+            <span>秒</span>
+        </div>
+        <div style="font-size:10px;color:#666">留空=处理整段视频</div>
+
+        <button class="btn btn-primary" id="btnProcess" onclick="startProcess()" disabled>🚀 开始去除水印</button>
+
         <div class="progress-bar"><div class="progress-fill" id="progFill"></div></div>
-        <div class="progress-text" id="progText">Waiting...</div>
+        <div class="progress-text" id="progText" style="font-size:11px;color:#888;text-align:center">等待开始...</div>
 
         <div class="tip">
-            <strong>Steps:</strong><br>
-            1. Upload video<br>
-            2. Paint over watermark with brush<br>
-            3. Use eraser to fix edges<br>
-            4. Click Start<br><br>
-            <strong>Keys:</strong> B=Brush E=Eraser<br>
-            [ / ] = size &nbsp; Ctrl+C = clear
+            <strong>使用说明：</strong><br>
+            ① 上传视频<br>
+            ② 拖动下方时间轴到任意位置<br>
+            ③ 用画笔在水印区域涂抹<br>
+            ④ 用橡皮修正边缘<br>
+            ⑤ 设置处理范围（可选）<br>
+            ⑥ 点击「开始去除水印」<br><br>
+            <strong>快捷键：</strong>
+            B=画笔 E=橡皮<br>
+            [ / ] = 调大小 Ctrl+C=清除
         </div>
     </div>
 
-    <div class="canvas-area" id="canvasContainer">
-        <div class="canvas-wrap" id="canvasWrap">
+    <!-- ===== 右侧：画布 + 时间轴 ===== -->
+    <div class="right-area">
+        <div class="canvas-area" id="canvasContainer">
             <canvas id="canvas"></canvas>
+            <div class="placeholder" id="placeholder">📂 请在左侧上传视频文件</div>
         </div>
-        <div class="canvas-placeholder" id="placeholder">
-            Upload a video file on the left
+
+        <!-- 时间轴 -->
+        <div class="timeline-box hidden" id="timelineBox">
+            <!-- 当前时间 -->
+            <div style="display:flex;align-items:center;gap:10px">
+                <span style="font-size:11px;color:#888">当前帧时刻:</span>
+                <span class="current-time-label" id="currentTimeLabel">00:00.0</span>
+                <span style="font-size:10px;color:#666">拖动滑块浏览视频内容</span>
+            </div>
+            <!-- 滑动条 -->
+            <div class="timeline-row">
+                <span class="timeline-time">00:00</span>
+                <input type="range" id="timelineSlider" min="0" max="100" value="0" step="0.1" oninput="onTimelineScrub(this.value)">
+                <span class="timeline-time" id="endTimeLabel">00:00</span>
+            </div>
+            <!-- 跳转按钮 -->
+            <div style="display:flex;gap:8px;align-items:center">
+                <button class="btn-go" onclick="seekToPercent(0)">⏮ 开头</button>
+                <button class="btn-go" onclick="seekRelative(-1)">⏪ -1秒</button>
+                <button class="btn-go" onclick="seekRelative(1)">⏩ +1秒</button>
+                <button class="btn-go" onclick="seekToPercent(100)">⏭ 结尾</button>
+                <span style="flex:1"></span>
+                <button class="btn-go" onclick="setRangeFromCurrent()" style="background:#0f3460">📍 设为处理起点</button>
+            </div>
         </div>
     </div>
 </div>
 
 <script>
-// ===== GLOBAL STATE =====
+// ==================== 全局状态 ====================
 var tool = 'brush';
 var brushSize = 40;
 var isDrawing = false;
-var maskData = null;
-var frameImage = null;
-var videoFilename = '';
+var maskData = null;         // 遮罩 ImageData
+var frameImage = null;       // 当前显示的帧图片
+var videoFilename = '';      // 服务端文件名
+var videoDuration = 0;       // 视频总时长(秒)
+var videoFps = 0;
+var videoFrames = 0;
+var currentTime = 0;         // 当前显示帧的时间(秒)
 var canvas = document.getElementById('canvas');
 var ctx = canvas.getContext('2d');
-var scale = 1;
 
-// Initialize canvas with placeholder
-(function initCanvas() {
-    canvas.width = 640;
-    canvas.height = 360;
-    ctx.fillStyle = '#f0f0f0';
-    ctx.fillRect(0, 0, 640, 360);
-    ctx.fillStyle = '#aaa';
-    ctx.font = '16px "Microsoft YaHei","Segoe UI",sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Upload a video to begin', 320, 180);
-    resizeCanvas();
-})();
+// 初始画布
+canvas.width = 640; canvas.height = 360;
+ctx.fillStyle = '#f0f0f0'; ctx.fillRect(0,0,640,360);
+ctx.fillStyle = '#aaa'; ctx.font = '15px "Microsoft YaHei",sans-serif';
+ctx.textAlign = 'center'; ctx.fillText('请先上传视频文件', 320, 180);
+resizeCanvas();
 
-function updateBrushSize() {
+// ==================== 工具 ====================
+function updateBrushSize(){
     brushSize = parseInt(document.getElementById('brushSize').value);
     document.getElementById('sizeVal').textContent = brushSize;
 }
-
-function setTool(t) {
+function setTool(t){
     tool = t;
     document.getElementById('btnBrush').classList.toggle('active', t==='brush');
     document.getElementById('btnEraser').classList.toggle('active', t==='eraser');
     canvas.style.cursor = t==='brush' ? 'crosshair' : 'cell';
 }
 
-// ===== CANVAS SIZING =====
-function resizeCanvas() {
-    var container = document.getElementById('canvasContainer');
-    if (!container.clientWidth || !container.clientHeight) return;
-    var cw = container.clientWidth * 0.92;
-    var ch = container.clientHeight * 0.92;
-    scale = Math.min(cw / canvas.width, ch / canvas.height, 1.0);
-    if (scale <= 0.01) scale = 0.5;
-    canvas.style.width = Math.round(canvas.width * scale) + 'px';
-    canvas.style.height = Math.round(canvas.height * scale) + 'px';
+// ==================== 画布自适应 ====================
+function resizeCanvas(){
+    var c = document.getElementById('canvasContainer');
+    if(!c.clientWidth || !c.clientHeight) return;
+    var s = Math.min(c.clientWidth*0.92/canvas.width, c.clientHeight*0.92/canvas.height, 1.0);
+    if(s<=0.01) s=0.5;
+    canvas.style.width = Math.round(canvas.width*s) + 'px';
+    canvas.style.height = Math.round(canvas.height*s) + 'px';
 }
 
-// ===== DRAW CANVAS =====
-function redrawCanvas() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    // white background
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    // video frame
-    if (frameImage) {
-        ctx.drawImage(frameImage, 0, 0);
-    }
-    // mask overlay
-    if (maskData) {
-        var overlay = document.createElement('canvas');
-        overlay.width = canvas.width;
-        overlay.height = canvas.height;
-        var octx = overlay.getContext('2d');
-        octx.putImageData(maskData, 0, 0);
-        ctx.save();
-        ctx.globalAlpha = 0.45;
-        ctx.drawImage(overlay, 0, 0);
-        ctx.restore();
+// ==================== 绘制 ====================
+function redrawCanvas(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    if(frameImage) ctx.drawImage(frameImage, 0, 0);
+    if(maskData){
+        var o = document.createElement('canvas'); o.width=canvas.width; o.height=canvas.height;
+        o.getContext('2d').putImageData(maskData,0,0);
+        ctx.save(); ctx.globalAlpha=0.45; ctx.drawImage(o,0,0); ctx.restore();
     }
 }
 
-// ===== DRAW ON MASK =====
-function drawOnMask(cx, cy, erase) {
-    if (!maskData) return;
-    var r = Math.floor(brushSize / 2);
-    var w = canvas.width;
-    var h = canvas.height;
-    var data = maskData.data;
-    for (var dy = -r; dy <= r; dy++) {
-        for (var dx = -r; dx <= r; dx++) {
-            if (dx*dx + dy*dy > r*r) continue;
-            var px = cx + dx;
-            var py = cy + dy;
-            if (px < 0 || px >= w || py < 0 || py >= h) continue;
-            data[(py * w + px) * 4 + 3] = erase ? 0 : 255;
+function drawOnMask(cx, cy, erase){
+    if(!maskData) return;
+    var r=Math.floor(brushSize/2), w=canvas.width, h=canvas.height, d=maskData.data;
+    for(var dy=-r; dy<=r; dy++){
+        for(var dx=-r; dx<=r; dx++){
+            if(dx*dx+dy*dy>r*r) continue;
+            var px=cx+dx, py=cy+dy;
+            if(px<0||px>=w||py<0||py>=h) continue;
+            d[(py*w+px)*4+3] = erase ? 0 : 255;
         }
     }
 }
 
-// ===== LOAD VIDEO =====
-async function loadVideo(input) {
-    var file = input.files[0];
-    if (!file) return;
+// ==================== 加载视频 ====================
+async function loadVideo(input){
+    var f = input.files[0]; if(!f) return;
+    document.getElementById('status').textContent = '⏳ 上传视频中...';
 
-    var statusEl = document.getElementById('status');
-    statusEl.textContent = 'Uploading video...';
+    var fd = new FormData(); fd.append('video', f);
+    try{
+        var resp = await fetch('/api/upload', {method:'POST', body:fd});
+        var d = await resp.json();
+        if(d.error){ alert('上传失败: '+d.error); return; }
 
-    var formData = new FormData();
-    formData.append('video', file);
+        videoFilename = d.filename;
+        videoDuration = d.duration;
+        videoFps = d.fps;
+        videoFrames = d.frames;
+        document.getElementById('infoRes').textContent = d.width + ' x ' + d.height;
+        document.getElementById('infoFps').textContent = d.fps.toFixed(2) + ' fps';
+        document.getElementById('infoFrames').textContent = d.frames + ' 帧';
+        var durStr = formatTime(d.duration);
+        document.getElementById('infoDuration').textContent = durStr;
 
-    try {
-        var resp = await fetch('/api/upload', {method:'POST', body:formData});
-        var data = await resp.json();
-        if (data.error) { alert('Upload failed: ' + data.error); return; }
+        // 初始化时间轴
+        var slider = document.getElementById('timelineSlider');
+        slider.max = d.duration;
+        slider.value = 0;
+        document.getElementById('endTimeLabel').textContent = durStr;
+        document.getElementById('rangeEnd').value = durStr;
+        document.getElementById('timelineBox').classList.remove('hidden');
 
-        videoFilename = data.filename;
-        document.getElementById('infoRes').textContent = data.width + ' x ' + data.height;
-        document.getElementById('infoFps').textContent = data.fps.toFixed(2) + ' fps';
-        document.getElementById('infoFrames').textContent = data.frames + ' frames';
+        // 加载首帧
+        await seekToTime(0);
 
-        statusEl.textContent = 'Loading first frame...';
-
-        var img = new Image();
-        img.onload = function() {
-            console.log('Frame loaded: ' + img.naturalWidth + 'x' + img.naturalHeight);
-            frameImage = img;
-            // Set canvas to image size
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            // Create empty mask (all transparent)
-            maskData = ctx.createImageData(canvas.width, canvas.height);
-            for (var i = 3; i < maskData.data.length; i += 4) maskData.data[i] = 0;
-            // Draw
-            redrawCanvas();
-            resizeCanvas();
-            document.getElementById('placeholder').style.display = 'none';
-            canvas.style.display = 'block';
-            document.getElementById('btnProcess').disabled = false;
-            statusEl.textContent = 'Ready - Paint watermark area';
-        };
-
-        img.onerror = function(e) {
-            console.error('Image load failed:', e);
-            statusEl.textContent = 'Failed to load frame - check IOPaint at :8080';
-            alert('Failed to load video frame. Make sure IOPaint is running on port 8080.');
-        };
-
-        var url = data.frame_url + '?t=' + Date.now();
-        console.log('Loading frame from:', url);
-        img.src = url;
-
-    } catch(e) {
-        console.error('Upload error:', e);
-        statusEl.textContent = 'Upload error: ' + e.message;
+        document.getElementById('btnProcess').disabled = false;
+        document.getElementById('status').textContent = '✅ 就绪 — 请在水印区域涂抹标记';
+    }catch(e){
+        document.getElementById('status').textContent = '❌ 上传失败: '+e.message;
     }
 }
 
-// ===== MOUSE EVENTS =====
-canvas.addEventListener('mousedown', function(e) {
-    if (!frameImage) return;
+// ==================== 时间轴 ====================
+function formatTime(sec){
+    var m=Math.floor(sec/60), s=Math.floor(sec%60), ms=Math.floor((sec%1)*10);
+    return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'.'+ms;
+}
+
+function onTimelineScrub(val){
+    var t = parseFloat(val);
+    seekToTime(t);
+}
+
+async function seekToTime(t){
+    t = Math.max(0, Math.min(t, videoDuration));
+    currentTime = t;
+    document.getElementById('timelineSlider').value = t;
+    document.getElementById('currentTimeLabel').textContent = formatTime(t);
+    document.getElementById('status').textContent = '⏳ 加载第 '+formatTime(t)+' 帧...';
+
+    var img = new Image();
+    img.onload = function(){
+        frameImage = img;
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        // 如果还没有遮罩就创建新的；如果有就保留（水印位置不变）
+        if(!maskData || maskData.width != canvas.width || maskData.height != canvas.height){
+            maskData = ctx.createImageData(canvas.width, canvas.height);
+            for(var i=3; i<maskData.data.length; i+=4) maskData.data[i]=0;
+        }
+        redrawCanvas();
+        resizeCanvas();
+        document.getElementById('placeholder').style.display = 'none';
+        canvas.style.display = 'block';
+        document.getElementById('status').textContent = '✅ 当前帧: '+formatTime(t);
+    };
+    img.onerror = function(e){
+        console.error('Frame load error at '+t+'s:', e);
+        document.getElementById('status').textContent = '❌ 加载帧失败 — 请确认 IOPaint 在 :8080 运行';
+    };
+    img.src = '/api/seek/'+videoFilename+'/'+t+'?t='+Date.now();
+}
+
+function seekToPercent(pct){
+    seekToTime(videoDuration * pct / 100);
+}
+function seekRelative(dt){
+    seekToTime(currentTime + dt);
+}
+function setRangeFromCurrent(){
+    document.getElementById('rangeStart').value = formatTime(currentTime);
+    document.getElementById('status').textContent = '📍 处理起点设为: '+formatTime(currentTime);
+}
+
+// ==================== 鼠标涂抹 ====================
+canvas.addEventListener('mousedown', function(e){
+    if(!frameImage) return;
     isDrawing = true;
     applyBrush(e);
 });
-
-canvas.addEventListener('mousemove', function(e) {
-    if (!isDrawing || !frameImage) return;
+canvas.addEventListener('mousemove', function(e){
+    if(!isDrawing || !frameImage) return;
     applyBrush(e);
 });
+document.addEventListener('mouseup', function(){ isDrawing = false; });
 
-document.addEventListener('mouseup', function() { isDrawing = false; });
-
-function applyBrush(e) {
+function applyBrush(e){
     var rect = canvas.getBoundingClientRect();
-    // Convert screen coords to canvas internal coords
     var sx = canvas.width / rect.width;
     var sy = canvas.height / rect.height;
     var cx = Math.floor((e.clientX - rect.left) * sx);
     var cy = Math.floor((e.clientY - rect.top) * sy);
-    drawOnMask(cx, cy, tool === 'eraser');
+    drawOnMask(cx, cy, tool==='eraser');
     redrawCanvas();
 }
 
-// ===== TOUCH SUPPORT =====
-canvas.addEventListener('touchstart', function(e) {
-    e.preventDefault();
-    if (!frameImage) return;
-    isDrawing = true;
-    applyTouch(e);
-});
-canvas.addEventListener('touchmove', function(e) {
-    e.preventDefault();
-    if (!isDrawing || !frameImage) return;
-    applyTouch(e);
-});
-canvas.addEventListener('touchend', function() { isDrawing = false; });
-
-function applyTouch(e) {
-    var rect = canvas.getBoundingClientRect();
-    var sx = canvas.width / rect.width;
-    var sy = canvas.height / rect.height;
-    var t = e.touches[0];
-    var cx = Math.floor((t.clientX - rect.left) * sx);
-    var cy = Math.floor((t.clientY - rect.top) * sy);
-    drawOnMask(cx, cy, tool === 'eraser');
-    redrawCanvas();
+// 触摸
+canvas.addEventListener('touchstart', function(e){ e.preventDefault(); if(!frameImage)return; isDrawing=true; applyTouch(e); });
+canvas.addEventListener('touchmove', function(e){ e.preventDefault(); if(!isDrawing||!frameImage)return; applyTouch(e); });
+canvas.addEventListener('touchend', function(){ isDrawing=false; });
+function applyTouch(e){
+    var rect=canvas.getBoundingClientRect(), sx=canvas.width/rect.width, sy=canvas.height/rect.height;
+    var t=e.touches[0], cx=Math.floor((t.clientX-rect.left)*sx), cy=Math.floor((t.clientY-rect.top)*sy);
+    drawOnMask(cx, cy, tool==='eraser'); redrawCanvas();
 }
 
-// ===== KEYBOARD =====
-document.addEventListener('keydown', function(e) {
-    if (e.key === 'b' || e.key === 'B') { setTool('brush'); }
-    if (e.key === 'e' || e.key === 'E') { setTool('eraser'); }
-    if (e.key === '[') {
-        brushSize = Math.max(5, brushSize - 5);
-        document.getElementById('brushSize').value = brushSize;
-        updateBrushSize();
-    }
-    if (e.key === ']') {
-        brushSize = Math.min(200, brushSize + 5);
-        document.getElementById('brushSize').value = brushSize;
-        updateBrushSize();
-    }
-    if (e.key === 'c' && e.ctrlKey) { e.preventDefault(); clearMask(); }
+// 快捷键
+document.addEventListener('keydown', function(e){
+    if(e.key=='b'||e.key=='B') setTool('brush');
+    if(e.key=='e'||e.key=='E') setTool('eraser');
+    if(e.key=='['){ brushSize=Math.max(5,brushSize-5); document.getElementById('brushSize').value=brushSize; updateBrushSize(); }
+    if(e.key==']'){ brushSize=Math.min(200,brushSize+5); document.getElementById('brushSize').value=brushSize; updateBrushSize(); }
+    if(e.key=='c'&&e.ctrlKey){ e.preventDefault(); clearMask(); }
 });
-
 window.addEventListener('resize', resizeCanvas);
 
-// ===== CLEAR MASK =====
-function clearMask() {
-    if (!maskData) return;
-    for (var i = 3; i < maskData.data.length; i += 4) maskData.data[i] = 0;
+// ==================== 清除遮罩 ====================
+function clearMask(){
+    if(!maskData) return;
+    for(var i=3; i<maskData.data.length; i+=4) maskData.data[i]=0;
     redrawCanvas();
 }
 
-// ===== START PROCESSING =====
-async function startProcess() {
-    if (!maskData || !frameImage) return;
-
-    // Check mask has content
-    var hasMask = false;
-    for (var i = 3; i < maskData.data.length && i < maskData.data.length; i += 4) {
-        if (maskData.data[i] > 128) { hasMask = true; break; }
+// ==================== 开始处理 ====================
+function parseTimeToSec(str){
+    str = str.trim(); if(!str) return null;
+    // 支持 mm:ss 或纯秒数
+    if(str.indexOf(':')>=0){
+        var parts=str.split(':');
+        if(parts.length==2) return parseInt(parts[0])*60 + parseFloat(parts[1]);
+        if(parts.length==3) return parseInt(parts[0])*3600 + parseInt(parts[1])*60 + parseFloat(parts[2]);
     }
-    if (!hasMask) { alert('Please paint over the watermark area first!'); return; }
+    return parseFloat(str);
+}
 
-    var btn = document.getElementById('btnProcess');
-    var statusEl = document.getElementById('status');
-    btn.disabled = true;
-    btn.textContent = 'Processing...';
-    statusEl.textContent = 'Starting...';
+async function startProcess(){
+    if(!maskData || !frameImage) return;
 
-    // Convert mask to base64 PNG
-    var tempCanvas = document.createElement('canvas');
-    tempCanvas.width = canvas.width;
-    tempCanvas.height = canvas.height;
-    var tctx = tempCanvas.getContext('2d');
-    tctx.putImageData(maskData, 0, 0);
-    var maskB64 = tempCanvas.toDataURL('image/png');
+    // 检查遮罩是否有内容
+    var hasMask=false;
+    for(var i=3; i<maskData.data.length; i+=4){ if(maskData.data[i]>128){ hasMask=true; break; } }
+    if(!hasMask){ alert('请先在画面上涂抹水印位置（红色区域）！'); return; }
 
-    try {
-        var resp = await fetch('/api/process', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({filename: videoFilename, mask: maskB64})
+    // 解析时间范围
+    var startStr = document.getElementById('rangeStart').value.trim();
+    var endStr = document.getElementById('rangeEnd').value.trim();
+    var startSec = startStr ? parseTimeToSec(startStr) : 0;
+    var endSec = endStr ? parseTimeToSec(endStr) : videoDuration;
+    if(startSec == null) startSec = 0;
+    if(endSec == null) endSec = videoDuration;
+    startSec = Math.max(0, Math.min(startSec, videoDuration));
+    endSec = Math.max(startSec, Math.min(endSec, videoDuration));
+
+    var startFrame = Math.floor(startSec * videoFps);
+    var endFrame = Math.floor(endSec * videoFps);
+    if(endFrame > videoFrames) endFrame = videoFrames;
+
+    if(!confirm('将从 '+formatTime(startSec)+' 处理到 '+formatTime(endSec)
+        +'（共 '+(endFrame-startFrame)+' 帧），确认开始？\n\n水印区域 = 画布上的红色标记')) return;
+
+    var btn=document.getElementById('btnProcess'), statusEl=document.getElementById('status');
+    btn.disabled=true; btn.textContent='⏳ 处理中...';
+    statusEl.textContent='⏳ 正在逐帧处理...';
+    document.getElementById('progText').textContent = '准备中...';
+
+    // 遮罩→base64
+    var tmp=document.createElement('canvas'); tmp.width=canvas.width; tmp.height=canvas.height;
+    tmp.getContext('2d').putImageData(maskData,0,0);
+    var maskB64=tmp.toDataURL('image/png');
+
+    try{
+        var resp=await fetch('/api/process',{
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({filename:videoFilename, mask:maskB64, start_frame:startFrame, end_frame:endFrame})
         });
-        var data = await resp.json();
-        if (data.error) { alert('Error: ' + data.error); resetBtn(); return; }
+        var data=await resp.json();
+        if(data.error){ alert('处理失败: '+data.error); resetBtn(); return; }
 
-        // SSE progress
-        var evt = new EventSource('/api/progress/' + data.job_id);
-        evt.onmessage = function(e) {
-            var p = JSON.parse(e.data);
-            document.getElementById('progFill').style.width = p.pct + '%';
-            document.getElementById('progText').textContent =
-                p.current + '/' + p.total + ' frames  OK:' + p.ok + '  Fail:' + p.fail;
-            statusEl.textContent = 'Processing ' + p.pct + '%';
-            if (p.pct >= 100) {
+        var evt=new EventSource('/api/progress/'+data.job_id);
+        evt.onmessage=function(e){
+            var p=JSON.parse(e.data);
+            document.getElementById('progFill').style.width=p.pct+'%';
+            document.getElementById('progText').textContent=p.current+'/'+p.total+' 帧  成功:'+p.ok+'  失败:'+p.fail;
+            statusEl.textContent='⏳ 处理中 '+p.pct+'%';
+            if(p.pct>=100){
                 evt.close();
-                statusEl.textContent = 'Done! Saved: output/' + data.output;
-                document.getElementById('progText').textContent = 'Done -> output/' + data.output;
+                statusEl.textContent='✅ 完成！保存至: output/'+data.output;
+                document.getElementById('progText').textContent='✅ 完成 → output/'+data.output;
                 resetBtn();
             }
         };
-        evt.onerror = function() { evt.close(); resetBtn(); };
-    } catch(e) {
-        alert('Request failed: ' + e);
-        resetBtn();
-    }
+        evt.onerror=function(){ evt.close(); resetBtn(); };
+    }catch(e){ alert('请求失败: '+e); resetBtn(); }
 }
 
-function resetBtn() {
-    var btn = document.getElementById('btnProcess');
-    btn.disabled = false;
-    btn.textContent = 'Start Remove Watermark';
+function resetBtn(){
+    var btn=document.getElementById('btnProcess');
+    btn.disabled=false; btn.textContent='🚀 开始去除水印';
 }
 </script>
 </body>
 </html>
 """
 
-# ===== API ROUTES =====
+# ==================== API 接口 ====================
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
@@ -436,26 +481,29 @@ async def upload_video(video: UploadFile = File(...)):
 
         cap = cv2.VideoCapture(str(filepath))
         if not cap.isOpened():
-            return JSONResponse({"error": "Cannot open video file"})
+            return JSONResponse({"error": "无法打开视频文件"}, status_code=400)
 
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         fps = cap.get(cv2.CAP_PROP_FPS)
         frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        duration = frames / fps  # 总时长（秒）
+        cap.release()
 
+        # 保存首帧
+        cap = cv2.VideoCapture(str(filepath))
         ret, frame = cap.read()
         cap.release()
         if not ret:
-            return JSONResponse({"error": "Cannot read video frame"})
+            return JSONResponse({"error": "无法读取视频帧"}, status_code=400)
 
-        # Save first frame
         frame_path = UPLOAD_DIR / f"{filename}_frame.jpg"
         imwrite_safe(str(frame_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
         video_cache[filename] = {
             "path": str(filepath),
             "width": width, "height": height,
-            "fps": fps, "frames": frames
+            "fps": fps, "frames": frames, "duration": duration
         }
 
         return {
@@ -463,17 +511,44 @@ async def upload_video(video: UploadFile = File(...)):
             "width": width, "height": height,
             "fps": round(fps, 2),
             "frames": frames,
-            "frame_url": f"/api/frame/{filename}"
+            "duration": round(duration, 2),
+            "frame_url": f"/api/seek/{filename}/0"
         }
     except Exception as e:
-        return JSONResponse({"error": str(e)})
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+@app.get("/api/seek/{filename}/{seconds}")
+async def seek_frame(filename: str, seconds: float):
+    """获取视频指定时间的帧图片"""
+    if filename not in video_cache:
+        return JSONResponse({"error": "视频未找到，请重新上传"}, status_code=404)
+
+    info = video_cache[filename]
+    cap = cv2.VideoCapture(info["path"])
+    if not cap.isOpened():
+        return JSONResponse({"error": "无法打开视频"}, status_code=500)
+
+    # 定位到指定秒
+    cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
+    ret, frame = cap.read()
+    cap.release()
+
+    if not ret:
+        # 回退到开头
+        cap = cv2.VideoCapture(info["path"])
+        cap.set(cv2.CAP_PROP_POS_MSEC, 0)
+        ret, frame = cap.read()
+        cap.release()
+        if not ret:
+            return JSONResponse({"error": "无法读取帧"}, status_code=500)
+
+    _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return Response(buf.tobytes(), media_type="image/jpeg")
 
 @app.get("/api/frame/{filename}")
 async def get_frame(filename: str):
-    frame_path = UPLOAD_DIR / f"{filename}_frame.jpg"
-    if not frame_path.exists():
-        return JSONResponse({"error": "Frame not found"}, status_code=404)
-    return Response(frame_path.read_bytes(), media_type="image/jpeg")
+    """兼容旧 API"""
+    return await seek_frame(filename, 0)
 
 @app.post("/api/process")
 async def process_video(request: Request):
@@ -481,99 +556,99 @@ async def process_video(request: Request):
         body = await request.json()
         filename = body["filename"]
         mask_b64 = body["mask"]
+        start_frame = body.get("start_frame", 0)
+        end_frame = body.get("end_frame", None)
 
         if filename not in video_cache:
-            return JSONResponse({"error": "Video not found, re-upload"}, status_code=400)
+            return JSONResponse({"error": "视频未找到，请重新上传"}, status_code=400)
 
         info = video_cache[filename]
         input_video = info["path"]
         width, height = info["width"], info["height"]
         fps = info["fps"]
-        total_frames = info["frames"]
 
-        # Decode mask
+        if end_frame is None:
+            end_frame = info["frames"]
+
+        # 解码遮罩
         mask_b64_data = mask_b64.split(",", 1)[-1]
         mask_bytes = base64.b64decode(mask_b64_data)
         mask_arr = np.frombuffer(mask_bytes, np.uint8)
         mask_img = cv2.imdecode(mask_arr, cv2.IMREAD_GRAYSCALE)
 
         if mask_img is None:
-            return JSONResponse({"error": "Mask decode failed"}, status_code=400)
+            return JSONResponse({"error": "遮罩解码失败"}, status_code=400)
         if mask_img.shape[:2] != (height, width):
             mask_img = cv2.resize(mask_img, (width, height))
-
-        # Binarize mask
         _, mask_img = cv2.threshold(mask_img, 32, 255, cv2.THRESH_BINARY)
 
-        output_video = str(OUTPUT_DIR / f"{Path(filename).stem}_clean.mp4")
+        output_file = f"{Path(filename).stem}_clean.mp4"
+        output_video = str(OUTPUT_DIR / output_file)
         job_id = uuid.uuid4().hex[:12]
+
         current_job["running"] = True
         current_job["progress"] = 0
-        current_job["total"] = total_frames
-        current_job["msg"] = json.dumps({"current": 0, "total": total_frames, "pct": 0, "ok": 0, "fail": 0})
+        current_job["total"] = end_frame - start_frame
+        current_job["msg"] = json.dumps({"current":0,"total":end_frame-start_frame,"pct":0,"ok":0,"fail":0})
 
         def bg_process():
             try:
-                _process_frames(input_video, output_video, mask_img, fps, total_frames)
+                _process_frames(input_video, output_video, mask_img, fps,
+                                start_frame, end_frame)
             finally:
                 current_job["running"] = False
 
         threading.Thread(target=bg_process, daemon=True).start()
-        return {"job_id": job_id, "output": str(Path(output_video).name), "output_dir": str(OUTPUT_DIR)}
+        return {"job_id": job_id, "output": output_file}
 
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
-def _process_frames(input_video, output_video, mask_img, fps, total_frames):
+def _process_frames(input_video, output_video, mask_img, fps, start_frame, end_frame):
     cap = cv2.VideoCapture(input_video)
     frame_dir = tempfile.mkdtemp(prefix="vwr_")
-    ok = 0
-    fail = 0
+    total = end_frame - start_frame
+    ok = 0; fail = 0
 
-    for i in range(total_frames):
+    # 定位到起始帧
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
+    for i in range(total):
         ret, frame = cap.read()
-        if not ret:
-            break
+        if not ret: break
 
         result = call_inpaint(frame, mask_img)
         out_path = os.path.join(frame_dir, f"f{i:08d}.png")
         if result is not None:
-            imwrite_safe(out_path, result)
-            ok += 1
+            imwrite_safe(out_path, result); ok += 1
         else:
-            imwrite_safe(out_path, frame)
-            fail += 1
+            imwrite_safe(out_path, frame); fail += 1
 
-        pct = int((i + 1) / total_frames * 100)
+        pct = int((i + 1) / total * 100)
         current_job["progress"] = pct
         current_job["msg"] = json.dumps({
-            "current": i + 1, "total": total_frames,
+            "current": i+1, "total": total,
             "pct": pct, "ok": ok, "fail": fail
         })
 
     cap.release()
-    _compose_ffmpeg(input_video, output_video, frame_dir, fps, total_frames)
+    _compose_ffmpeg(input_video, output_video, frame_dir, fps, total, start_frame)
     shutil.rmtree(frame_dir, ignore_errors=True)
 
     current_job["progress"] = 100
-    current_job["msg"] = json.dumps({
-        "current": total_frames, "total": total_frames,
-        "pct": 100, "ok": ok, "fail": fail
-    })
+    current_job["msg"] = json.dumps({"current":total,"total":total,"pct":100,"ok":ok,"fail":fail})
 
 @app.get("/api/progress/{job_id}")
 async def stream_progress(job_id: str):
     async def generate():
-        last_pct = -1
+        last = -1
         while True:
             pct = current_job["progress"]
-            if pct != last_pct:
-                last_pct = pct
+            if pct != last:
+                last = pct
                 yield f"data: {current_job['msg']}\n\n"
-            if pct >= 100:
-                break
-            if not current_job.get("running"):
-                break
+            if pct >= 100: break
+            if not current_job.get("running"): break
             await asyncio.sleep(0.5)
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -581,97 +656,69 @@ def call_inpaint(frame_bgr, mask):
     try:
         _, ib = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
         _, mb = cv2.imencode(".png", mask)
-        payload = {
-            "image": base64.b64encode(ib).decode(),
-            "mask": base64.b64encode(mb).decode(),
-        }
+        payload = {"image": base64.b64encode(ib).decode(),
+                   "mask": base64.b64encode(mb).decode()}
         resp = requests.post(f"{IOPAINT_API}/api/v1/inpaint", json=payload, timeout=300)
         if resp.status_code == 200:
             return cv2.imdecode(np.frombuffer(resp.content, np.uint8), cv2.IMREAD_COLOR)
-    except:
-        pass
+    except: pass
     return None
 
-def _compose_ffmpeg(input_video, output_video, frame_dir, fps, total_frames):
+def _compose_ffmpeg(input_video, output_video, frame_dir, fps, total_frames, start_frame):
     frames_pattern = os.path.join(frame_dir, "f%08d.png")
     audio_temp = os.path.join(frame_dir, "audio.aac")
+    duration = total_frames / fps
 
     subprocess.run([
         "ffmpeg", "-y", "-i", input_video,
-        "-vn", "-acodec", "aac",
-        "-t", str(total_frames / fps),
-        audio_temp
+        "-ss", str(start_frame / fps),
+        "-t", str(duration),
+        "-vn", "-acodec", "aac", audio_temp
     ], capture_output=True)
 
     has_audio = os.path.exists(audio_temp) and os.path.getsize(audio_temp) > 100
 
-    cmd = [
-        "ffmpeg", "-y",
-        "-framerate", str(fps),
-        "-i", frames_pattern,
-    ]
-    if has_audio:
-        cmd += ["-i", audio_temp]
-
-    cmd += [
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-crf", "18", "-preset", "medium",
-        "-frames:v", str(total_frames),
-    ]
-    if has_audio:
-        cmd += ["-c:a", "aac", "-shortest", "-map", "0:v:0", "-map", "1:a:0"]
-    else:
-        cmd += ["-an"]
-
+    cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", frames_pattern]
+    if has_audio: cmd += ["-i", audio_temp]
+    cmd += ["-c:v","libx264","-pix_fmt","yuv420p","-crf","18","-preset","medium","-frames:v",str(total_frames)]
+    if has_audio: cmd += ["-c:a","aac","-shortest","-map","0:v:0","-map","1:a:0"]
+    else: cmd += ["-an"]
     cmd.append(output_video)
     subprocess.run(cmd, capture_output=True)
 
-# ===== STARTUP =====
+# ==================== 启动 ====================
 
 def check_iopaint():
-    try:
-        requests.get(IOPAINT_API, timeout=2)
-        return True
-    except:
-        return False
+    try: requests.get(IOPAINT_API, timeout=2); return True
+    except: return False
 
 def main():
     import webbrowser
-    try:
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    except:
-        pass
+    try: sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    except: pass
 
-    # Auto-start IOPaint if needed
     if not check_iopaint():
-        print("\n[!] IOPaint not running, auto-starting...")
+        print("\n[!] IOPaint 未运行，正在自动启动...")
         iopaint_exe = str(SCRIPT_DIR / "iopaint_env" / "Scripts" / "iopaint.exe")
         subprocess.Popen(
             [iopaint_exe, "start", "--model=lama", "--device=cuda", "--port=8080"],
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform=="win32" else 0
         )
-        print("   Waiting for IOPaint...", end="", flush=True)
+        print("   等待 IOPaint 就绪...", end="", flush=True)
         for i in range(40):
-            time.sleep(2)
-            print(".", end="", flush=True)
-            if check_iopaint():
-                print(" OK!")
-                break
+            time.sleep(2); print(".", end="", flush=True)
+            if check_iopaint(): print(" OK!"); break
         else:
-            print("\n   Timeout! Please manually run StartIOPaint.bat first")
-            try:
-                input("Press Enter to exit...")
-            except EOFError:
-                pass
+            print("\n   超时！请手动双击 启动IOPaint.bat 后重试")
+            try: input("按 Enter 退出...")
+            except EOFError: pass
             return
 
-    print("\n" + "=" * 54)
-    print("  Video Watermark Remover - Interactive Web Tool")
-    print("=" * 54)
-    print(f"\n  Open: http://127.0.0.1:{PORT}")
-    print("  Ctrl+C to stop\n")
-
+    print("\n" + "="*54)
+    print("  视频水印去除工具 — 交互式 Web (v3)")
+    print("="*54)
+    print(f"\n  浏览器打开: http://127.0.0.1:{PORT}")
+    print("  支持: 时间轴拖动 | 画笔标记 | 范围选择\n")
     webbrowser.open(f"http://127.0.0.1:{PORT}")
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
 
