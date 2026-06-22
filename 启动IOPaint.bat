@@ -11,5 +11,5 @@ echo.
 
 cd /d "D:\vibe_project\水印"
 call .\iopaint_env\Scripts\activate.bat
-iopaint start --model=lama --device=cpu --port=8080 --inbrowser
+iopaint start --model=lama --device=cuda --port=8080 --inbrowser
 pause

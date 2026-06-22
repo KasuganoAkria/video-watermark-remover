@@ -19,3 +19,4 @@ Thumbs.db
 *.egg-info/
 dist/
 build/
+*.whl
