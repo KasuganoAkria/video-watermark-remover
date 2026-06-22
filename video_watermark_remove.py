@@ -60,7 +60,7 @@ def create_mask_from_bottomright(width, height, mask_w, mask_h):
 def call_iopaint_api(frame_bgr, mask):
     """调用 IOPaint API 擦除一帧 (POST /api/v1/inpaint, JSON base64)"""
     # frame: BGR -> JPEG bytes -> base64
-    _, img_encoded = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    _, img_encoded = cv2.imencode(".png", frame_bgr)
     img_b64 = base64.b64encode(img_encoded).decode("utf-8")
 
     # mask: grayscale -> PNG bytes -> base64
