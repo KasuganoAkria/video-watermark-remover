@@ -426,9 +426,22 @@ async function startProcess(){
     statusEl.textContent='⏳ 正在逐帧处理...';
     document.getElementById('progText').textContent = '准备中...';
 
-    // 遮罩→base64
+    // 遮罩→base64 (注意: maskData只有alpha通道有值,RGB全是0)
+    // 必须构造白色=遮罩区域、黑色=保留区域的可见PNG
     var tmp=document.createElement('canvas'); tmp.width=canvas.width; tmp.height=canvas.height;
-    tmp.getContext('2d').putImageData(maskData,0,0);
+    var tctx=tmp.getContext('2d');
+    // 先填黑色背景
+    tctx.fillStyle='#000'; tctx.fillRect(0,0,tmp.width,tmp.height);
+    // 创建新的ImageData把alpha>128的区域变白色
+    var visMask = tctx.createImageData(tmp.width, tmp.height);
+    for(var i=0; i<maskData.data.length; i+=4){
+        if(maskData.data[i+3] > 128){
+            visMask.data[i]=255; visMask.data[i+1]=255; visMask.data[i+2]=255; visMask.data[i+3]=255;
+        } else {
+            visMask.data[i]=0; visMask.data[i+1]=0; visMask.data[i+2]=0; visMask.data[i+3]=255;
+        }
+    }
+    tctx.putImageData(visMask, 0, 0);
     var maskB64=tmp.toDataURL('image/png');
 
     try{
@@ -654,14 +667,21 @@ async def stream_progress(job_id: str):
 
 def call_inpaint(frame_bgr, mask):
     try:
-        _, ib = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        # PNG 格式保证模型正常工作 (JPEG 会导致模型返回原图不变)
+        _, ib = cv2.imencode(".png", frame_bgr)
         _, mb = cv2.imencode(".png", mask)
         payload = {"image": base64.b64encode(ib).decode(),
                    "mask": base64.b64encode(mb).decode()}
         resp = requests.post(f"{IOPAINT_API}/api/v1/inpaint", json=payload, timeout=300)
         if resp.status_code == 200:
-            return cv2.imdecode(np.frombuffer(resp.content, np.uint8), cv2.IMREAD_COLOR)
-    except: pass
+            result = cv2.imdecode(np.frombuffer(resp.content, np.uint8), cv2.IMREAD_COLOR)
+            if result is not None:
+                return result
+            print(f"  [ERROR] Failed to decode IOPaint result image")
+        else:
+            print(f"  [ERROR] IOPaint API returned {resp.status_code}: {resp.text[:200]}")
+    except Exception as e:
+        print(f"  [ERROR] IOPaint API call failed: {e}")
     return None
 
 def _compose_ffmpeg(input_video, output_video, frame_dir, fps, total_frames, start_frame):
