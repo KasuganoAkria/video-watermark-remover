@@ -655,7 +655,7 @@ function renderEditHistoryPanel(){
         var e=edits[i];
         h+='<div style="display:flex;justify-content:space-between;align-items:center;padding:2px 0;border-bottom:1px solid #1a1a2e">';
         h+='<span style="font-size:10px">#'+(i+1)+' '+formatTime(e.start_time)+'-'+formatTime(e.end_time)+' ('+e.frame_count+'帧)</span>';
-        h+='<button onclick="undoEdit(\''+e.id+'\')" style="background:#e94560;color:#fff;border:none;padding:1px 5px;border-radius:3px;font-size:9px;cursor:pointer">↩撤销</button>';
+        h+='<button data-eid="'+e.id+'" onclick="undoEdit(this.dataset.eid)" style="background:#e94560;color:#fff;border:none;padding:1px 5px;border-radius:3px;font-size:9px;cursor:pointer">↩撤销</button>';
         h+='</div>';
     }
     c.innerHTML=h;
