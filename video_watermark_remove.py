@@ -172,32 +172,44 @@ def process_video(input_video, output_video, mask_generator, start_frame=0, end_
 def _compose_video(input_video, output_video, fps, width, height, start_frame, end_frame):
     """用 FFmpeg 合成视频 + 保留音频"""
     frames_pattern = os.path.join(FRAMES_DIR, "frame_%08d.png")
+    audio_temp = os.path.join(FRAMES_DIR, "audio_temp.aac")
+    frame_count = end_frame - start_frame
 
     # 提取原始音频
-    audio_temp = os.path.join(FRAMES_DIR, "audio_temp.aac")
     subprocess.run([
         "ffmpeg", "-y", "-i", input_video,
         "-ss", str(start_frame / fps),
-        "-t", str((end_frame - start_frame) / fps),
+        "-t", str(frame_count / fps),
         "-vn", "-acodec", "aac", audio_temp
     ], capture_output=True)
 
-    # 合成视频
+    has_audio = os.path.exists(audio_temp) and os.path.getsize(audio_temp) > 100
+
+    # 合成视频 (所有 -i 在前，输出选项在后)
     cmd_video = [
         "ffmpeg", "-y",
         "-framerate", str(fps),
         "-start_number", str(start_frame),
         "-i", frames_pattern,
-        "-frames:v", str(end_frame - start_frame),
+    ]
+
+    if has_audio:
+        cmd_video += ["-i", audio_temp]
+        # 计算音频时长
+        audio_duration = frame_count / fps
+        cmd_video += ["-t", str(audio_duration)]
+
+    # 输出选项
+    cmd_video += [
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",
         "-crf", "18",
         "-preset", "medium",
+        "-frames:v", str(frame_count),
     ]
 
-    # 如果有音频就加上
-    if os.path.exists(audio_temp) and os.path.getsize(audio_temp) > 100:
-        cmd_video += ["-i", audio_temp, "-c:a", "aac", "-shortest"]
+    if has_audio:
+        cmd_video += ["-c:a", "aac", "-shortest"]
     else:
         cmd_video += ["-an"]
 
@@ -205,10 +217,9 @@ def _compose_video(input_video, output_video, fps, width, height, start_frame, e
 
     result = subprocess.run(cmd_video, capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
-        print(f"❌ FFmpeg合成失败:\n{result.stderr[-500:]}")
+        print(f"❌ FFmpeg合成失败:\n{result.stderr[-600:]}")
         return False
 
-    # 获取输出大小
     output_size = os.path.getsize(output_video) / (1024 * 1024)
     print(f"✅ 处理完成！输出文件: {output_video} ({output_size:.1f} MB)")
     return True
