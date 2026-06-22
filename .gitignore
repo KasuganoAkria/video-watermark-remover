@@ -22,3 +22,6 @@ build/
 *.whl
 .uploads/
 output/
+_served.html
+processed_frames/
+_test_js.html

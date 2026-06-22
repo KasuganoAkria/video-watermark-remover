@@ -184,8 +184,8 @@ input[type=file]:hover{border-color:#e94560}
 <body>
 
 <div class="topbar">
-    <h1>🎬 视频水印去除工具</h1>
-    <span class="tag">RTX 4060 GPU</span>
+    <h1>🎬 视频水印去除工具 v4</h1>
+    <span class="tag">多次编辑版</span>
     <span style="flex:1"></span>
     <span class="status" id="status">📂 请上传视频文件</span>
 </div>
@@ -392,7 +392,9 @@ async function loadVideo(input){
         document.getElementById('status').textContent = '✅ 就绪 — 请在水印区域涂抹标记';
         refreshEditHistory();
     }catch(e){
+        console.error('Upload error:', e);
         document.getElementById('status').textContent = '❌ 上传失败: '+e.message;
+        alert('上传失败: '+e.message);
     }
 }
 
