@@ -239,8 +239,8 @@ input[type=file]:hover{border-color:#e94560}
             ⑤ 拖动时间轴预览所有编辑<br>
             ⑥ 满意后点「导出完整视频」<br><br>
             <strong>快捷键：</strong>
-            B=画笔 E=橡皮<br>
-            [ / ] = 调大小 Ctrl+C=清除
+            空格=播放  Tab=看原图  B=画笔  E=橡皮<br>
+            ← → =逐帧  [ / ] =调大小  Ctrl+C=清除
         </div>
     </div>
 
@@ -257,7 +257,7 @@ input[type=file]:hover{border-color:#e94560}
             <div style="display:flex;align-items:center;gap:10px">
                 <span style="font-size:11px;color:#888">当前帧时刻:</span>
                 <span class="current-time-label" id="currentTimeLabel">00:00.0</span>
-                <span style="font-size:10px;color:#666">拖动滑块浏览视频内容</span>
+                <button id="btnPlay" class="btn-go" onclick="togglePlay()" style="font-size:14px;padding:4px 14px;min-width:60px">▶ 播放</button>
             </div>
             <!-- 滑动条 -->
             <div class="timeline-row">
@@ -304,6 +304,8 @@ var edits = [];
 var hasEdits = false;
 var isApplying = false;
 var isExporting = false;
+var isPlaying = false;        // 是否正在播放
+var playbackTimer = null;     // 播放定时器
 
 // 初始画布
 canvas.width = 640; canvas.height = 360;
@@ -366,7 +368,7 @@ function redrawCanvas(){
         ctx.save();
         ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(4,canvas.height-28,140,24);
         ctx.fillStyle='#4ecca3'; ctx.font='12px "Microsoft YaHei",sans-serif';
-        ctx.textAlign='left'; ctx.fillText('🔍 原始画面 (空格)', 10, canvas.height-10);
+        ctx.textAlign='left'; ctx.fillText('🔍 原始画面 (Tab查看)', 10, canvas.height-10);
         ctx.restore();
     }
 }
@@ -433,8 +435,8 @@ function formatTime(sec){
 }
 
 function onTimelineScrub(val){
-    var t = parseFloat(val);
-    seekToTime(t);
+    if(isPlaying) pausePlayback();
+    seekToTime(parseFloat(val));
 }
 
 async function seekToTime(t){
@@ -468,9 +470,11 @@ async function seekToTime(t){
 }
 
 function seekToPercent(pct){
+    if(isPlaying) pausePlayback();
     seekToTime(videoDuration * pct / 100);
 }
 function seekRelative(dt){
+    if(isPlaying) pausePlayback();
     seekToTime(currentTime + dt);
 }
 function setRangeFromCurrent(){
@@ -480,6 +484,47 @@ function setRangeFromCurrent(){
 function setRangeEndFromCurrent(){
     document.getElementById('rangeEnd').value = formatTime(currentTime);
     document.getElementById('status').textContent = '📍 结束时间设为: '+formatTime(currentTime);
+}
+
+// ==================== 播放控制 ====================
+function togglePlay(){
+    if(!frameImage){ return; }
+    if(isPlaying){ pausePlayback(); }
+    else { startPlayback(); }
+}
+function startPlayback(){
+    if(isPlaying) return;
+    isPlaying = true;
+    document.getElementById('btnPlay').textContent = '⏸ 暂停';
+    document.getElementById('btnPlay').style.background = '#e94560';
+    if(currentTime >= videoDuration - 0.05){ seekToTime(0); }
+    var interval = Math.round(1000 / videoFps);
+    if(interval < 30) interval = 33;
+    playbackTimer = setInterval(function(){
+        if(!isPlaying){ return; }
+        var nextTime = currentTime + 0.033;
+        if(nextTime >= videoDuration - 0.03){
+            pausePlayback();
+            seekToTime(0);
+            document.getElementById('status').textContent = '⏹ 播放结束';
+            return;
+        }
+        seekToTime(nextTime);
+    }, interval);
+}
+function pausePlayback(){
+    isPlaying = false;
+    clearInterval(playbackTimer);
+    playbackTimer = null;
+    document.getElementById('btnPlay').textContent = '▶ 播放';
+    document.getElementById('btnPlay').style.background = '';
+}
+function stepFrame(delta){
+    // 前进/后退 1 帧
+    pausePlayback();
+    var frameNum = Math.round(currentTime * videoFps) + delta;
+    frameNum = Math.max(0, Math.min(frameNum, videoFrames - 1));
+    seekToTime(frameNum / videoFps);
 }
 
 // ==================== 鼠标涂抹 ====================
@@ -525,15 +570,18 @@ function applyTouch(e){
 
 // 快捷键
 document.addEventListener('keydown', function(e){
-    if(e.key=='b'||e.key=='B') setTool('brush');
-    if(e.key=='e'||e.key=='E') setTool('eraser');
+    if(e.key=='b'||e.key=='B'){ e.preventDefault(); setTool('brush'); }
+    if(e.key=='e'||e.key=='E'){ e.preventDefault(); setTool('eraser'); }
     if(e.key=='['){ brushSize=Math.max(5,brushSize-5); document.getElementById('brushSize').value=brushSize; updateBrushSize(); }
     if(e.key==']'){ brushSize=Math.min(200,brushSize+5); document.getElementById('brushSize').value=brushSize; updateBrushSize(); }
     if(e.key=='c'&&e.ctrlKey){ e.preventDefault(); clearMask(); }
-    if(e.key==' '){ e.preventDefault(); showMask=false; if(frameImage) redrawCanvas(); }  // 空格：隐藏遮罩看原图
+    if(e.key=='ArrowRight'){ e.preventDefault(); stepFrame(1); }        // 右键：前进1帧
+    if(e.key=='ArrowLeft'){ e.preventDefault(); stepFrame(-1); }        // 左键：后退1帧
+    if(e.key==' '){ e.preventDefault(); togglePlay(); }                  // 空格：播放/暂停
+    if(e.key=='Tab'){ e.preventDefault(); showMask=false; if(frameImage) redrawCanvas(); }  // Tab：隐藏遮罩
 });
 document.addEventListener('keyup', function(e){
-    if(e.key==' '){ showMask=true; if(frameImage) redrawCanvas(); }  // 松开空格：恢复遮罩
+    if(e.key=='Tab'){ showMask=true; if(frameImage) redrawCanvas(); }    // 松开Tab：恢复遮罩
 });
 window.addEventListener('resize', resizeCanvas);
 
