@@ -296,6 +296,8 @@ var videoFrames = 0;
 var currentTime = 0;         // 当前显示帧的时间(秒)
 var canvas = document.getElementById('canvas');
 var ctx = canvas.getContext('2d');
+var showMask = true;          // 空格键切换：是否显示遮罩
+var mouseX = -1, mouseY = -1; // 当前鼠标在canvas内部坐标
 // v4: 多次编辑状态
 var edits = [];
 var hasEdits = false;
@@ -336,10 +338,35 @@ function redrawCanvas(){
     ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.fillStyle='#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
     if(frameImage) ctx.drawImage(frameImage, 0, 0);
-    if(maskData){
+    // 遮罩叠加（空格键按下时隐藏）
+    if(maskData && showMask){
         var o = document.createElement('canvas'); o.width=canvas.width; o.height=canvas.height;
         o.getContext('2d').putImageData(maskData,0,0);
         ctx.save(); ctx.globalAlpha=0.45; ctx.drawImage(o,0,0); ctx.restore();
+    }
+    // 帧号标注（右上角）
+    if(frameImage){
+        ctx.save();
+        ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(canvas.width-155,2,153,28);
+        ctx.fillStyle='#fff'; ctx.font = '13px "Microsoft YaHei",sans-serif';
+        ctx.textAlign='right'; ctx.fillText('帧 '+Math.floor(currentTime*videoFps)+' / '+formatTime(currentTime), canvas.width-8, 22);
+        ctx.restore();
+    }
+    // 画笔预览圈（鼠标在画布上但未绘制时）
+    if(frameImage && !isDrawing && mouseX>=0 && mouseY>=0){
+        ctx.save();
+        ctx.strokeStyle='rgba(233,69,96,0.7)'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.arc(mouseX, mouseY, brushSize/2, 0, Math.PI*2);
+        ctx.stroke();
+        ctx.restore();
+    }
+    // 空格键提示（隐藏遮罩时）
+    if(!showMask && frameImage){
+        ctx.save();
+        ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(4,canvas.height-28,140,24);
+        ctx.fillStyle='#4ecca3'; ctx.font='12px "Microsoft YaHei",sans-serif';
+        ctx.textAlign='left'; ctx.fillText('🔍 原始画面 (空格)', 10, canvas.height-10);
+        ctx.restore();
     }
 }
 
@@ -451,35 +478,44 @@ function setRangeFromCurrent(){
 }
 
 // ==================== 鼠标涂抹 ====================
+function canvasCoords(e){
+    var rect = canvas.getBoundingClientRect();
+    var sx = canvas.width / rect.width;
+    var sy = canvas.height / rect.height;
+    return {x: Math.floor((e.clientX - rect.left) * sx), y: Math.floor((e.clientY - rect.top) * sy)};
+}
 canvas.addEventListener('mousedown', function(e){
     if(!frameImage) return;
     isDrawing = true;
     applyBrush(e);
 });
 canvas.addEventListener('mousemove', function(e){
-    if(!isDrawing || !frameImage) return;
-    applyBrush(e);
+    // 始终跟踪鼠标位置（画笔预览）
+    var p = canvasCoords(e);
+    mouseX = p.x; mouseY = p.y;
+    if(!frameImage) return;
+    if(isDrawing){ applyBrush(e); return; }
+    redrawCanvas();  // 重绘以更新预览圈
+});
+canvas.addEventListener('mouseleave', function(){
+    mouseX = -1; mouseY = -1;
+    if(frameImage) redrawCanvas();
 });
 document.addEventListener('mouseup', function(){ isDrawing = false; });
 
 function applyBrush(e){
-    var rect = canvas.getBoundingClientRect();
-    var sx = canvas.width / rect.width;
-    var sy = canvas.height / rect.height;
-    var cx = Math.floor((e.clientX - rect.left) * sx);
-    var cy = Math.floor((e.clientY - rect.top) * sy);
-    drawOnMask(cx, cy, tool==='eraser');
+    var p = canvasCoords(e);
+    drawOnMask(p.x, p.y, tool==='eraser');
     redrawCanvas();
 }
 
 // 触摸
 canvas.addEventListener('touchstart', function(e){ e.preventDefault(); if(!frameImage)return; isDrawing=true; applyTouch(e); });
 canvas.addEventListener('touchmove', function(e){ e.preventDefault(); if(!isDrawing||!frameImage)return; applyTouch(e); });
-canvas.addEventListener('touchend', function(){ isDrawing=false; });
+canvas.addEventListener('touchend', function(){ isDrawing=false; mouseX=-1;mouseY=-1; redrawCanvas(); });
 function applyTouch(e){
-    var rect=canvas.getBoundingClientRect(), sx=canvas.width/rect.width, sy=canvas.height/rect.height;
-    var t=e.touches[0], cx=Math.floor((t.clientX-rect.left)*sx), cy=Math.floor((t.clientY-rect.top)*sy);
-    drawOnMask(cx, cy, tool==='eraser'); redrawCanvas();
+    var p = canvasCoords(e.touches[0]);
+    drawOnMask(p.x, p.y, tool==='eraser'); redrawCanvas();
 }
 
 // 快捷键
@@ -489,6 +525,10 @@ document.addEventListener('keydown', function(e){
     if(e.key=='['){ brushSize=Math.max(5,brushSize-5); document.getElementById('brushSize').value=brushSize; updateBrushSize(); }
     if(e.key==']'){ brushSize=Math.min(200,brushSize+5); document.getElementById('brushSize').value=brushSize; updateBrushSize(); }
     if(e.key=='c'&&e.ctrlKey){ e.preventDefault(); clearMask(); }
+    if(e.key==' '){ e.preventDefault(); showMask=false; if(frameImage) redrawCanvas(); }  // 空格：隐藏遮罩看原图
+});
+document.addEventListener('keyup', function(e){
+    if(e.key==' '){ showMask=true; if(frameImage) redrawCanvas(); }  // 松开空格：恢复遮罩
 });
 window.addEventListener('resize', resizeCanvas);
 
@@ -624,6 +664,9 @@ async function exportVideo(){
                 statusEl.textContent='✅ 导出完成！output/'+data.output;
                 document.getElementById('progText').textContent='✅ 完成 → output/'+data.output;
                 resetExportBtn();
+                if(confirm('✅ 导出完成！\\n\\n文件: output/'+data.output+'\\n\\n是否打开输出文件夹？')){
+                    window.open('/api/open-output', '_blank');
+                }
             }
         };
         evt.onerror=function(){ evt.close(); resetExportBtn(); };
@@ -1069,6 +1112,12 @@ def _compose_ffmpeg(input_video, output_video, frame_dir, fps, total_frames, sta
     subprocess.run(cmd, capture_output=True)
 
 # ==================== 启动 ====================
+
+@app.get("/api/open-output")
+async def open_output_folder():
+    """在资源管理器中打开输出目录"""
+    subprocess.Popen(['explorer', str(OUTPUT_DIR)])
+    return {"success": True}
 
 def check_iopaint():
     try: requests.get(IOPAINT_API, timeout=2); return True
