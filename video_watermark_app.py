@@ -272,7 +272,8 @@ input[type=file]:hover{border-color:#e94560}
                 <button class="btn-go" onclick="seekRelative(1)">⏩ +1秒</button>
                 <button class="btn-go" onclick="seekToPercent(100)">⏭ 结尾</button>
                 <span style="flex:1"></span>
-                <button class="btn-go" onclick="setRangeFromCurrent()" style="background:#0f3460">📍 设为处理起点</button>
+                <button class="btn-go" onclick="setRangeFromCurrent()" style="background:#0f3460">📍 设为起始</button>
+                <button class="btn-go" onclick="setRangeEndFromCurrent()" style="background:#0f3460">📍 设为结尾</button>
             </div>
             <!-- 已处理片段色条 -->
             <div id="timelineSegments" style="position:relative;height:6px;background:#1a1a2e;border-radius:3px;overflow:hidden;margin-top:2px">
@@ -474,7 +475,11 @@ function seekRelative(dt){
 }
 function setRangeFromCurrent(){
     document.getElementById('rangeStart').value = formatTime(currentTime);
-    document.getElementById('status').textContent = '📍 处理起点设为: '+formatTime(currentTime);
+    document.getElementById('status').textContent = '📍 起始时间设为: '+formatTime(currentTime);
+}
+function setRangeEndFromCurrent(){
+    document.getElementById('rangeEnd').value = formatTime(currentTime);
+    document.getElementById('status').textContent = '📍 结束时间设为: '+formatTime(currentTime);
 }
 
 // ==================== 鼠标涂抹 ====================
