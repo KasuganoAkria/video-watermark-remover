@@ -31,7 +31,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | v4 | `最终版1.0` | 非破坏性多次编辑、手动导出、撤销、时间轴预览 |
 | v4.1 | (历史) | 播放/暂停、逐帧步进、画笔预览、一键启动 |
 | v4.2 | (历史) | 线程安全+GPU互斥锁、帧缓存层、SSE事件驱动、FFmpeg错误检查、上传大小限制、v3遗留清理 |
-| v4.5 | (当前) | **叠加编辑根治**: 遮罩持久化(.npy)+累积遮罩方案——每次从原始帧+累积遮罩运行LaMa，杜绝水印复现 |
+| v4.5 | (历史) | 遮罩持久化(.npy)+累积遮罩方案——每次从原始帧+累积遮罩运行LaMa，杜绝水印复现 |
+| v4.6 | (当前) | 导出后自动清理(processed_frames+.uploads)、撤销GPU锁修复、UI完全重置、死代码清理 |
 
 ## 启动命令
 

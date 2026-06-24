@@ -1,5 +1,5 @@
 """
-视频水印去除 — 交互式 Web 工具 (v4.5)
+视频水印去除 — 交互式 Web 工具 (v4.6)
 =====中文界面 + 时间轴拖动 + GPU加速 + 多次编辑 + 累积遮罩=====
 双击 视频去水印.bat 启动
 """
@@ -123,7 +123,7 @@ input[type=file]:hover{border-color:#e94560}
 <body>
 
 <div class="topbar">
-    <h1>🎬 视频水印去除工具 v4.5</h1>
+    <h1>🎬 视频水印去除工具 v4.6</h1>
     <span class="tag">多次编辑版</span>
     <span style="flex:1"></span>
     <span class="status" id="status">📂 请上传视频文件</span>
@@ -660,10 +660,26 @@ async function exportVideo(){
             document.getElementById('progText').textContent=p.current+'/'+p.total+' 帧';
             if(p.pct>=100){
                 evt.close();
-                statusEl.textContent='✅ 导出完成！output/'+data.output;
+                statusEl.textContent='✅ 导出完成！工作文件已自动清理';
                 document.getElementById('progText').textContent='✅ 完成 → output/'+data.output;
                 resetExportBtn();
-                if(confirm('✅ 导出完成！\\n\\n文件: output/'+data.output+'\\n\\n是否打开输出文件夹？')){
+                // v4.5: 导出后自动清理 — 完全重置前端状态
+                videoFilename=''; edits=[]; hasEdits=false;
+                renderEditHistoryPanel(); renderTimelineSegments();
+                document.getElementById('btnApply').disabled=true;
+                document.getElementById('btnExport').disabled=true;
+                document.getElementById('btnReset').disabled=true;
+                document.getElementById('timelineBox').classList.add('hidden');
+                // 重置画布显示
+                frameImage=null; maskData=null;
+                canvas.width=640; canvas.height=360;
+                ctx.fillStyle='#f0f0f0'; ctx.fillRect(0,0,640,360);
+                ctx.fillStyle='#aaa'; ctx.font='15px "Microsoft YaHei",sans-serif';
+                ctx.textAlign='center'; ctx.fillText('导出完成，可上传新视频', 320, 180);
+                document.getElementById('placeholder').style.display='block';
+                canvas.style.display='none';
+                resizeCanvas();
+                if(confirm('✅ 导出完成！\\n\\n文件: output/'+data.output+'\\n\\n中间文件已自动清理（processed_frames + .uploads）。\\n\\n是否打开输出文件夹？')){
                     fetch('/api/open-output', {method:'POST'});
                 }
             }
@@ -790,8 +806,7 @@ def _run_ffmpeg(cmd: list, description: str = "FFmpeg") -> bool:
     """运行 FFmpeg 命令，检查返回值并记录 stderr"""
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        import logging
-        logging.getLogger("vwr").error("%s 失败 (rc=%d): %s", description, result.returncode, result.stderr[-500:])
+        log.error("%s 失败 (rc=%d): %s", description, result.returncode, result.stderr[-500:])
         return False
     return True
 
@@ -1103,55 +1118,52 @@ async def stream_progress_v4(job_type: str, job_id: str):
 # ==================== 内部函数 ====================
 
 def _recompute_range(filename, input_video, range_start, range_end, edits, store_dir):
-    """v4.5: 撤销后重新计算受影响帧的累积遮罩 + LaMa。
+    """v4.5: 撤销后重新计算受影响帧的累积遮罩 + LaMa。"""
+    # 等待 GPU 锁（与 _apply_frames 互斥，防止并发打 GPU）
+    gpu_lock.acquire()
+    try:
+        cap = cv2.VideoCapture(input_video)
+        ok = 0; fail = 0
+        cap.set(cv2.CAP_PROP_POS_FRAMES, range_start)
+        for i in range(range_end - range_start):
+            ret, frame = cap.read()
+            if not ret: break
+            fn = range_start + i
+            orig = frame
 
-    对 range [range_start, range_end) 中的每一帧：
-    1. 读取原始视频帧
-    2. 构建累积遮罩（所有仍存在的编辑的遮罩 OR）
-    3. 运行 LaMa（原始帧 + 累积遮罩）→ 结果
-    4. 更新 frame_overrides
-    """
-    cap = cv2.VideoCapture(input_video)
-    ok = 0; fail = 0
-    cap.set(cv2.CAP_PROP_POS_FRAMES, range_start)
-    for i in range(range_end - range_start):
-        ret, frame = cap.read()
-        if not ret: break
-        fn = range_start + i
-        orig = frame
-
-        # 构建累积遮罩
-        cum_mask = None
-        for e in edits:
-            if e["start_frame"] <= fn < e["end_frame"]:
-                m = edit_masks.get(e["id"])
-                if m is None and "mask_path" in e and os.path.exists(e["mask_path"]):
-                    m = np.load(e["mask_path"])
-                    edit_masks[e["id"]] = m
-                if m is not None:
-                    cum_mask = m.copy() if cum_mask is None else cv2.bitwise_or(cum_mask, m)
-
-        if cum_mask is None:
-            continue  # 该帧无遮罩，不需要处理
-
-        result = call_inpaint(orig, cum_mask)
-        out_path = str(store_dir / f"frame_{fn:08d}.png")
-        if result is not None:
-            m3 = cv2.cvtColor(cum_mask, cv2.COLOR_GRAY2BGR).astype(np.float32) / 255.0
-            blended = (result.astype(np.float32) * m3
-                       + orig.astype(np.float32) * (1.0 - m3)).astype(np.uint8)
-            imwrite_safe(out_path, blended); ok += 1
-        else:
-            imwrite_safe(out_path, orig); fail += 1
-
-        with state_lock:
-            if fn not in frame_overrides[filename]:
-                frame_overrides[filename][fn] = []
+            cum_mask = None
             for e in edits:
                 if e["start_frame"] <= fn < e["end_frame"]:
-                    frame_overrides[filename][fn].append((e["id"], out_path))
-        frame_cache.get(filename, {}).pop(fn, None)
-    cap.release()
+                    m = edit_masks.get(e["id"])
+                    if m is None and "mask_path" in e and os.path.exists(e["mask_path"]):
+                        m = np.load(e["mask_path"])
+                        edit_masks[e["id"]] = m
+                    if m is not None:
+                        cum_mask = m.copy() if cum_mask is None else cv2.bitwise_or(cum_mask, m)
+
+            if cum_mask is None:
+                continue
+
+            result = call_inpaint(orig, cum_mask)
+            out_path = str(store_dir / f"frame_{fn:08d}.png")
+            if result is not None:
+                m3 = cv2.cvtColor(cum_mask, cv2.COLOR_GRAY2BGR).astype(np.float32) / 255.0
+                blended = (result.astype(np.float32) * m3
+                           + orig.astype(np.float32) * (1.0 - m3)).astype(np.uint8)
+                imwrite_safe(out_path, blended); ok += 1
+            else:
+                imwrite_safe(out_path, orig); fail += 1
+
+            with state_lock:
+                if fn not in frame_overrides[filename]:
+                    frame_overrides[filename][fn] = []
+                for e in edits:
+                    if e["start_frame"] <= fn < e["end_frame"]:
+                        frame_overrides[filename][fn].append((e["id"], out_path))
+            frame_cache.get(filename, {}).pop(fn, None)
+        cap.release()
+    finally:
+        gpu_lock.release()
 
 def call_inpaint(frame_bgr, mask):
     """调用 IOPaint LaMa 模型进行图像修复"""
@@ -1295,12 +1307,42 @@ def _compose_export(input_video, output_video, filename, width, height, fps, tot
         cmd += ["-an"]
     cmd.append(output_video)
 
-    if not _run_ffmpeg(cmd, "视频合成"):
-        log.error("FFmpeg 合成失败，输出可能不完整: %s", output_video)
+    export_ok = _run_ffmpeg(cmd, "视频合成")
 
     shutil.rmtree(compose_dir, ignore_errors=True)
+
+    if export_ok:
+        # v4.5: 导出成功后自动清理工作文件和上传缓存
+        _cleanup_after_export(filename)
+
     _update_job_msg(export_jobs, job_id, 100, total_frames, total_frames, ok, fail)
     export_jobs[job_id]["running"] = False
+
+# ==================== 导出后自动清理 ====================
+
+def _cleanup_after_export(filename):
+    """导出成功后删除 processed_frames/ 和 .uploads/ 中的中间文件，释放磁盘空间"""
+    stem = Path(filename).stem
+    proc_dir = PROCESSED_DIR / stem
+    if proc_dir.exists():
+        shutil.rmtree(proc_dir, ignore_errors=True)
+        log.info("已清理: %s", proc_dir)
+
+    # 删除上传目录中该视频的所有文件
+    for pattern in [f"{filename}", f"{filename}_*"]:
+        for p in UPLOAD_DIR.glob(pattern):
+            p.unlink(missing_ok=True)
+            log.info("已删除: %s", p)
+
+    # 清除内存状态
+    with state_lock:
+        edits = session_edits.pop(filename, [])
+        for e in edits:
+            edit_masks.pop(e.get("id"), None)
+        frame_overrides.pop(filename, None)
+    video_cache.pop(filename, None)
+    frame_cache.pop(filename, None)
+    log.info("已释放内存状态: %s", filename)
 
 # ==================== 启动 ====================
 
@@ -1347,7 +1389,7 @@ def main():
             return
 
     print("\n" + "=" * 54)
-    print("  视频水印去除工具 — 交互式 Web (v4.5)")
+    print("  视频水印去除工具 — 交互式 Web (v4.6)")
     print("=" * 54)
     print(f"\n  浏览器打开: http://127.0.0.1:{PORT}")
     print("  支持: 时间轴拖动 | 画笔标记 | 范围选择 | 多次编辑\n")
