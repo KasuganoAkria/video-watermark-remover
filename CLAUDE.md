@@ -8,111 +8,285 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 环境
 
-- **Python**: 3.11.9（虚拟环境 `iopaint_env/`，位于项目根目录）
+- **Python**: 3.11.9（虚拟环境 `iopaint_env/`，位于项目根目录。**严禁升级到 3.12+**，IOPaint 1.6.0 的依赖 `Pillow 9.5.0` 等不适配 Python 3.13）
 - **GPU**: NVIDIA RTX 4060 Laptop 8GB, CUDA 驱动 13.2
-- **PyTorch**: 2.11.0+cu128（GPU 版，三个 whl 文件在根目录，已安装无须保留）
+- **PyTorch**: 2.11.0+cu128（GPU 版，已安装。根目录的 whl 文件已删除）
 - **IOPaint**: 1.6.0, 模型 Lama (big-lama.pt, ~196MB, 缓存于 `~/.cache/torch/hub/checkpoints/`)
-- **关键依赖**: FastAPI 0.108, OpenCV 4.11, FFmpeg 8.0, Pillow 9.5.0
+- **关键依赖**: FastAPI 0.108, OpenCV 4.11, FFmpeg 8.0, Pillow 9.5.0（强制锁版本）
+
+### 显卡环境
+
+- PyTorch CUDA 版安装因 download.pytorch.org 不稳定，**必须用 `pip download` 而非 `pip install`** 先下到本地再装
+- 国内用阿里云镜像 `mirrors.aliyun.com/pypi/simple/` 下载 CPU 版无问题，但 CUDA 版仅在 pytorch.org
+- 驱动 CUDA 13.2 向下兼容 cu128，已验证可用
+- 参见 tag `gpu加速刚装好` (`a3f2c45`)
+
+## 版本演进
+
+| 版本 | 标签 | 内容 |
+|------|------|------|
+| v1 | `v1.0-初始存档` | 基础项目骨架、IOPaint 安装 |
+| v2 | `v1.0-视频处理基本功能实现` | 命令行批量脚本 + 基础 Web 交互 |
+| v3 | - | 全中文界面、视频时间轴拖动取帧、处理范围选择 |
+| v4 | `最终版1.0` | 非破坏性多次编辑、手动导出、撤销、时间轴预览 |
+| v4.1 | (最新) | 播放/暂停、逐帧步进、画笔预览、一键启动 |
 
 ## 启动命令
 
 ```bash
-# 进入项目目录
+# 一键启动（推荐）
+双击 "视频去水印.bat"    # 自动启动 IOPaint + Web 工具 + 打开浏览器
+
+# 或手动分步启动
 cd "D:/vibe_project/水印"
-
-# 启动 IOPaint GPU 服务 (端口 8080)
 .\iopaint_env\Scripts\iopaint.exe start --model=lama --device=cuda --port=8080
-
-# 启动 Web 工具 (端口 8765)
 .\iopaint_env\Scripts\python.exe video_watermark_app.py
 ```
 
-**或双击 bat**：`启动IOPaint.bat`（启动 IOPaint）、`视频去水印.bat`（启动 Web 工具，会自动拉 IOPaint）
-
 浏览器打开 `http://127.0.0.1:8765`
+
+**端口分配**：IOPaint=8080，Web=8765，不可更改（硬编码）
 
 ## 架构
 
-单文件全栈应用 `video_watermark_app.py`（~1100行）：FastAPI 后端 + 内嵌 HTML/JS 前端
+单文件全栈应用 `video_watermark_app.py`（~1150行）：FastAPI 后端 + 内嵌 HTML/JS 前端
 
-### 后端 API 端点
+### 为何不拆文件
+
+当初为了快速迭代保留了单文件结构。JS 嵌在 Python `"""..."""` 字符串中有严重转义陷阱，拆前后端已列入后续优化计划，**但目前改动前端时仍须注意 Python 转义问题**。
+
+### 后端 API 端点（全部在 8765 端口）
 
 | 端点 | 方法 | 用途 |
 |------|------|------|
-| `/` | GET | 服务完整 HTML 页面 |
-| `/api/upload` | POST | 上传视频，返回元数据（宽高/帧率/帧数/时长） |
-| `/api/seek/{filename}/{seconds}` | GET | 获取指定秒的帧（优先返回 processed_frames 中的已处理帧） |
-| `/api/apply` | POST | v4: 处理片段并存到 processed_frames，不合成 |
-| `/api/export` | POST | v4: 合成最终视频到 output/ |
-| `/api/edits/{filename}` | GET | 列出编辑历史 |
-| `/api/undo/{filename}/{edit_id}` | POST | 撤销单次编辑 |
-| `/api/reset/{filename}` | POST | 清除所有编辑 |
-| `/api/progress/{type}/{job_id}` | GET | SSE 进度推送（type=apply/export） |
-| `/api/process` | POST | v3 遗留：直接处理+导出（保留但前端已不用） |
+| `/` | GET | 服务完整 HTML 页面（内嵌 CSS+JS） |
+| `/api/upload` | POST | 上传视频，存入 `.uploads/`，返回宽高/帧率/帧数/时长 |
+| `/api/seek/{filename}/{seconds}` | GET | 获取指定秒的帧。**核心差异点**：先查 `frame_overrides`，命中返回 PNG，未命中读原始视频返回 JPEG |
+| `/api/apply` | POST | v4 核心：处理片段 → 写入 `processed_frames/` → 更新 `frame_overrides` → 不导出 |
+| `/api/export` | POST | v4 核心：遍历全帧，有 override 用 PNG 无则读原始 → FFmpeg 合成 → `output/` |
+| `/api/edits/{filename}` | GET | 返回 `session_edits[filename]` |
+| `/api/undo/{filename}/{edit_id}` | POST | 从堆栈弹出该 edit 的帧，清理文件 |
+| `/api/reset/{filename}` | POST | 清空所有编辑 + 删除 `processed_frames/{stem}/` |
+| `/api/progress/{type}/{job_id}` | GET | SSE 进度推送，`type` = `apply` 或 `export` |
+| `/api/open-output` | GET | 资源管理器打开 `output/` 目录 |
+| `/api/process` | POST | **v3 遗留**：直接处理+导出（前端已不用，保留备查） |
 
 ### 数据流
 
 ```
 用户上传视频 → .uploads/{uuid}_{name}.mp4 → video_cache[filename] = {path, width, height, fps, frames, duration}
-  ↓
-前端 seekToTime(t) → GET /api/seek/{fn}/{t} → 先查 frame_overrides[fn][frame_num] → 有则返回PNG，无则读原始视频返回JPEG
-  ↓
-用户涂遮罩 → applyEdit() → POST /api/apply → _apply_frames() → 逐帧 call_inpaint() → 写入 processed_frames/{stem}/frame_NNNNN.png
-  ↓
+   ↓
+seekToTime(t) → GET /api/seek/{fn}/{t} → 先查 frame_overrides[fn][frame_num] → 命中返回PNG / 未命中读原视频返回JPEG
+   ↓
+用户涂遮罩 → applyEdit() → POST /api/apply → _apply_frames() → 逐帧 call_inpaint(PNG) → processed_frames/{stem}/frame_NNNNN.png
+   ↓
 frame_overrides[fn][frame_num].append((edit_id, png_path))  ← 堆栈设计，支持重叠编辑
-  ↓
-用户导出 → exportVideo() → POST /api/export → _compose_export() → 遍历全帧，有override用PNG，无则读原始 → FFmpeg合成 → output/{stem}_clean.mp4
+   ↓
+用户导出 → exportVideo() → POST /api/export → _compose_export() → 遍历全帧做选择 → FFmpeg → output/{stem}_clean.mp4
 ```
 
-### 关键全局状态
+### 关键全局状态（Python 端，内存常驻，重启丢失）
 
 ```python
-video_cache = {}       # {filename: {path, width, height, fps, frames, duration}}  上传后缓存
-frame_overrides = {}   # {filename: {frame_num: [(edit_id, png_path), ...]}}       堆栈，最后=最新
-session_edits = {}     # {filename: [{id, start_frame, end_frame, ...}]}           编辑元数据
-apply_jobs / export_jobs  # 按 job_id 隔离的后台任务进度
+video_cache = {}       # {filename: {path, width, height, fps, frames, duration}}
+frame_overrides = {}   # {filename: {frame_num: [(edit_id, png_path), ...]}}      ← 堆栈
+session_edits = {}     # {filename: [{id, start_frame, end_frame, start_time, end_time, timestamp, frame_count}]}
+apply_jobs = {}        # {job_id: {running, progress, total, msg, filename, edit_id}}
+export_jobs = {}       # {job_id: {running, progress, total, msg, filename}}
+current_job = {}       # v3 遗留，v4 不再使用
 ```
+
+### 关键全局变量（前端 JS）
+
+| 变量 | 用途 |
+|------|------|
+| `videoFilename` | 上传后服务端返回的 UUID 前缀文件名 |
+| `videoDuration/videoFps/videoFrames` | 视频元数据 |
+| `currentTime` | 当前显示帧的秒数 |
+| `maskData` | Canvas `ImageData`，仅 alpha 通道有意义 |
+| `frameImage` | 当前帧的 HTML Image 对象 |
+| `showMask` | 布尔，Tab 键控制是否绘制遮罩层 |
+| `mouseX/mouseY` | 鼠标在 canvas 内部坐标，-1 表示鼠标在画布外 |
+| `isPlaying` / `playbackTimer` | 播放状态和 setInterval 句柄 |
+| `edits` / `hasEdits` | 从 `/api/edits` 拉取的编辑历史缓存 |
+| `isApplying` / `isExporting` | 防止重复提交的锁 |
 
 ### 目录结构
 
 ```
 水印/
-├── iopaint_env/          # Python 3.11 虚拟环境
-├── .uploads/             # 上传的视频缓存
-├── output/               # 导出视频输出目录
-├── processed_frames/     # v4 编辑中间帧持久目录
-├── video_watermark_app.py   # 主程序（全栈单文件）
-├── video_watermark_remove.py   # v2 命令行批量脚本（已弃用）
-├── 启动IOPaint.bat / 视频去水印.bat
-└── *.whl                 # PyTorch GPU 安装包（已安装，可删除）
+├── iopaint_env/            # Python 3.11 虚拟环境（gitignore）
+├── .uploads/               # 上传的视频缓存（gitignore）
+├── output/                 # 导出视频输出（gitignore）
+├── processed_frames/       # v4 编辑中间帧持久目录（gitignore）
+├── video_watermark_app.py  # 主程序（全栈单文件）
+├── video_watermark_remove.py      # v2 命令行批量脚本（已弃用）
+├── video_watermark_interactive.py # v2 交互式命令行（已弃用）
+├── 启动IOPaint.bat         # 单独启动 IOPaint（仅调试用）
+├── 视频去水印.bat           # 一键启动（主入口）
+└── CLAUDE.md               # 本文档
 ```
 
-## 已知坑
+### 用户交互流程
 
-1. **Python `"""..."""` 转义问题**：HTML/JS 嵌在 Python 三引号字符串中，`\'` 会被 Python 吃掉变成 `'`，导致 JS 字符串断裂。**严禁在 JS 代码中使用 `\'` 在单引号字符串内**——用 `data-xxx` 属性 + `this.dataset.xxx` 替代 onclick 内联引号。
+```
+① 双击「视频去水印.bat」→ IOPaint+Web自动启动 → 浏览器打开
+② 上传视频 → 首帧显示在画布 + 时间轴亮起
+③ 拖时间轴或按空格播放定位到水印位置
+④ 画笔(红色)涂抹水印区域 → 橡皮修正 → Tab按住对比原图
+⑤ 点「📍设为起始」「📍设为结尾」确定范围
+⑥ 点「应用到片段」→ GPU逐帧处理 → 时间轴绿色色条标记
+⑦ 可跳到其他位置重复③-⑥（用不同遮罩）
+⑧ 拖动时间轴预览所有编辑
+⑨ 满意后点「导出完整视频」→ output/
+```
 
-2. **`cv2.imwrite` 中文路径静默失败**：项目路径含中文 `水印`，`cv2.imwrite` 不报错不写文件。全部改用 `imwrite_safe()`（先 `imencode` 再 Python 写文件）。
+### 快捷键
 
-3. **IOPaint API 必须用 PNG 传帧**：`call_inpaint()` 用 JPEG 传图会导致模型返回原图不变。帧和遮罩都必须 `.png` 编码。
+| 键 | 功能 |
+|----|------|
+| `Space` | 播放 / 暂停 |
+| `←` `→` | 退1帧 / 进1帧 |
+| `Tab` | 按住看原始画面（隐藏遮罩） |
+| `B` / `E` | 画笔 / 橡皮 |
+| `[` `]` | 画笔缩小 / 放大 |
+| `Ctrl+C` | 清除所有遮罩标记 |
 
-4. **浏览器缓存**：修改前端后，必须 `Ctrl+Shift+R` 强制刷新，否则可能加载旧版 JS。
+## 命名约定
 
-5. **端口占用**：重启前先 `netstat -ano | grep ":8765"` 找 PID → `taskkill //PID xxx //F`
+- API 路径前缀：`/api/`，REST 风格命名（`/api/apply` 而非 `/api/applyEdit`）
+- 文件名：中文 bat（面向用户），全英文 `.py` 文件
+- Python 函数：下划线风格 `_apply_frames`、`call_inpaint`
+- 前端函数：驼峰风格 `applyEdit`、`seekToTime`、`buildMaskB64`
+- 内部 helper 函数以 `_` 开头：`_init_session`、`_apply_frames`、`_compose_export`
+- 帧存储命名：`frame_{帧号:08d}.png`，如 `frame_00000123.png`
+- 输出文件命名：`{原文件名_stem}_clean.mp4`
 
-## 调试
+## 已知陷阱（按影响严重程度排序）
+
+### 1. Python `"""..."""` 转义问题 — 最隐蔽
+
+HTML/JS 嵌在 Python 三引号字符串 `"""..."""` 中。`\'` 会被 Python 解释为转义序列变成裸 `'`，导致 JS 字符串断裂。
+
+**症状**：页面加载后"什么都没反应"，canvas 黑屏，按钮无响应，F12 控制台报 `SyntaxError: Unexpected string`。
+
+**历史**：v4 的 `renderEditHistoryPanel` 中 `` undoEdit(\''+e.id+'\') `` 被 Python 吃掉反斜杠变成 `undoEdit(''+e.id+'')`，JS 解析失败，整个页面瘫痪。
+
+**解决方案**：**严禁在 JS 单引号字符串中使用 `\'`**。用 `data-xxx` 属性 + `this.dataset.xxx` 传参：
+```python
+# 错误（BUG）:
+h+='<button onclick="undoEdit(\''+e.id+'\')">撤销</button>';
+
+# 正确（FIX）:
+h+='<button data-eid="'+e.id+'" onclick="undoEdit(this.dataset.eid)">撤销</button>';
+```
+
+类似问题：Python `"""` 中的 `\n` 会变成真实换行，JS 单引号字符串不能跨行。需要 `\\n` 字面传递给 JS。
+
+### 2. `cv2.imwrite` 中文路径静默失败
+
+项目路径 `D:\vibe_project\水印\` 含中文。`cv2.imwrite(str(path))` 返回 `True` 但**不写文件**——因为 OpenCV 内部用 C++ 窄字符 API 处理 GBK 路径失败。
+
+**解决方案**：全局使用 `imwrite_safe()` 替代 `cv2.imwrite`：
+```python
+def imwrite_safe(path, img, params=None):
+    ext = os.path.splitext(str(path))[1]
+    ok, buf = cv2.imencode(ext, img, params or [])
+    if ok:
+        Path(path).write_bytes(buf.tobytes())
+    return ok
+```
+先 `cv2.imencode` 编码到内存，再用 Python 的 `Path.write_bytes` 写盘——Python I/O 原生支持 UTF-8 路径。
+
+**影响范围**：`video_watermark_app.py` 中所有图片写出（上传首帧、apply 帧存储、export 帧组装）。
+
+### 3. IOPaint API JPEG → 模型返回原图不变
+
+`call_inpaint()` 中 `cv2.imencode(".jpg", ...)` 传给 IOPaint `/api/v1/inpaint`，API 返回 200 但结果是原图——**模型对 JPEG 编码的图像无效**。
+
+**确认**：用红色纯色块测试——JPEG 传图 diff=0，PNG 传图 diff>0（水印被清除）。
+
+**解决方案**：帧和遮罩**必须都用 `.png` 编码**：
+```python
+_, ib = cv2.imencode(".png", frame_bgr)  # JPEG → PNG
+_, mb = cv2.imencode(".png", mask)
+```
+
+### 4. 遮罩 alpha 通道丢失
+
+前端 `maskData` 只有 `data[i+3]`（alpha）有值，R/G/B 全是 0。直接 `canvas.toDataURL('image/png')` 导出，OpenCV 解码为灰度图后——全黑！
+
+**解决方案**：前端 `buildMaskB64()` 中手动构造可见 ImageData：
+```javascript
+// alpha>128 → 白色(RGB=255)，其余 → 黑色(RGB=0)
+if(maskData.data[i+3] > 128){
+    visMask.data[i]=255; visMask.data[i+1]=255; visMask.data[i+2]=255; visMask.data[i+3]=255;
+} else {
+    visMask.data[i]=0; visMask.data[i+1]=0; visMask.data[i+2]=0; visMask.data[i+3]=255;
+}
+```
+
+### 5. 浏览器缓存
+
+前端修改后浏览器可能缓存旧版 JS。页面顶部版本标识（`v4`）未变时尤其容易踩坑。
+
+**操作**：每次改完前端，提醒用户或自行 `Ctrl+Shift+R` 强制刷新。
+
+### 6. FFmpeg 参数顺序
+
+`-frames:v` 和其他输出选项必须放在**所有 `-i` 之后**，否则 FFmpeg 误将其应用于前面的输入文件。
+
+### 7. LaMa vs CV2 模型
+
+IOPaint 内置两个模型。`lama` 是深度学习 AI 修复（效果好，需要 GPU），`cv2` 是 OpenCV 传统 inpainting（极快但效果糊）。**项目始终用 `lama`**，cv2 不可用于水印去除。
+
+### 8. Python 版本避坑
+
+Python 3.13 太新，IOPaint 1.6.0 依赖 `Pillow==9.5.0` 的源码编译失败、`numpy` 旧版无 py313 wheel。**必须用 Python 3.11**，3.12 理论上可行但未经测试。
+
+### 9. 端口占用排查
+
+两个端口 8765 和 8080 分别被 Web 和 IOPaint 占用。重启前：
+```bash
+netstat -ano | grep -E ":(8765|8080)" | grep LISTENING
+# 只杀确定是 Web/IOPaint 的进程
+taskkill //PID <pid> //F
+```
+
+## 调试速查
 
 ```bash
-# 测试后端 API
+# 测试后端 alive
+curl http://127.0.0.1:8765 && curl http://127.0.0.1:8080
+
+# 测试 upload + seek
+.\iopaint_env\Scripts\python.exe -c "
+import requests; fn = requests.post('http://127.0.0.1:8765/api/upload',
+  files={'video': open('.uploads/xxx.mp4','rb')}).json()['filename'];
+print(requests.get(f'http://127.0.0.1:8765/api/seek/{fn}/0').headers['content-type'])"
+
+# 查编辑历史
 curl http://127.0.0.1:8765/api/edits/{filename}
 
-# Python 端到端测试
-.\iopaint_env\Scripts\python.exe -c "
-import requests, json
-# ... upload/seek/apply/export cycle
-"
-
-# 验证 JS 语法（需要 Node.js）
-curl -s http://127.0.0.1:8765 > _served.html
-python -c "import re; js=re.search(r'<script>(.*?)</script>', open('_served.html').read(), re.DOTALL).group(1); open('_check.js','w').write(js)"
-node _check.js
+# JS 语法验证（需要 Node.js）
+curl -s http://127.0.0.1:8765 > _s.html
+python -c "import re; open('_c.js','w').write(re.search(r'<script>(.*?)</script>',open('_s.html').read(),re.DOTALL).group(1))"
+node _c.js    # 应输出 document is not defined ，而不是 SyntaxError
 ```
+
+## 后续优化方向（已讨论，未实现）
+
+以下在对话中讨论并确认了优先级，但尚未执行：
+
+1. **分离前后端文件**：HTML/JS/CSS 拆出独立文件，FastAPI 用 Jinja2 渲染 + static mount，彻底告别 Python 转义问题。
+2. **编辑历史持久化**：每次 apply/undo 序列化到 `processed_frames/{stem}/session.json`，重启可恢复。
+3. **自动清理上传缓存**：.uploads 超过 24h 自动删除。
+4. **遮罩预设模板**：左上角/右下角/底部横条一键生成遮罩。
+5. **画布滚轮缩放 + 拖拽平移**：Ctrl+滚轮缩放，按住拖拽平移。
+6. **处理速度显示**：apply 过程中实时显示 `X.X 帧/秒`。
+
+## 未完成/已知问题
+
+- 编辑历史在服务重启后丢失（磁盘文件 `processed_frames/` 仍在但内存 `session_edits` 为空）
+- 同时只能处理一个视频，上传第二个不会清理前一个的缓存
+- 无移动端适配——需要桌面浏览器
