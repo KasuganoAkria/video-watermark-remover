@@ -32,7 +32,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | v4.1 | (历史) | 播放/暂停、逐帧步进、画笔预览、一键启动 |
 | v4.2 | (历史) | 线程安全+GPU互斥锁、帧缓存层、SSE事件驱动、FFmpeg错误检查、上传大小限制、v3遗留清理 |
 | v4.5 | (历史) | 遮罩持久化(.npy)+累积遮罩方案——每次从原始帧+累积遮罩运行LaMa，杜绝水印复现 |
-| v4.6 | (当前) | 导出后自动清理(processed_frames+.uploads)、撤销GPU锁修复、UI完全重置、死代码清理 |
+| v4.6 | (历史) | 导出后自动清理(processed_frames+.uploads)、撤销GPU锁修复、UI完全重置、死代码清理 |
+| v4.7 | `master` (当前) | 前后端分离(独立HTML/CSS/JS文件)、Toast通知+Modal对话框替代alert/confirm、拖拽上传(面板+画布)、面板卡片分区、内联样式清理、字体/按钮交互增强、纯黑配色 |
 
 ## 启动命令
 
@@ -52,15 +53,15 @@ cd "D:/vibe_project/水印"
 
 ## 架构
 
-前后端分离项目（v4.6+）：
+前后端分离项目（v4.7）：
 
 ```
-video_watermark_app.py       (~710行) FastAPI 后端 — 纯 API 逻辑 + 内部函数
+video_watermark_app.py       (~712行) FastAPI 后端 — 纯 API 逻辑 + 内部函数
 templates/
   index.html                 HTML 结构（~120行）
 static/
-  css/style.css              样式表（~240行）
-  js/app.js                  前端逻辑（~400行）
+  css/style.css              样式表（~644行）
+  js/app.js                  前端逻辑（~500行）
 ```
 
 FastAPI 通过 `StaticFiles` 挂载 `static/` 目录，`GET /` 读取 `templates/index.html` 返回。
@@ -134,11 +135,11 @@ current_job = {}       # v3 遗留，v4 不再使用
 ├── output/                       # 导出视频输出（gitignore）
 ├── processed_frames/             # v4 编辑中间帧持久目录（gitignore）
 ├── templates/
-│   └── index.html                # 前端 HTML 模板（~120行）
+│   └── index.html                # 前端 HTML 模板
 ├── static/
-│   ├── css/style.css             # 样式表（~240行）
-│   └── js/app.js                 # 前端逻辑（~400行）
-├── video_watermark_app.py        # 主程序 — FastAPI 后端（~710行）
+│   ├── css/style.css             # 样式表
+│   └── js/app.js                 # 前端逻辑
+├── video_watermark_app.py        # 主程序 — FastAPI 后端（~712行）
 ├── video_watermark_remove.py     # v2 命令行批量脚本（已弃用）
 ├── video_watermark_interactive.py # v2 交互式命令行（已弃用）
 ├── 启动IOPaint.bat               # 单独启动 IOPaint（仅调试用）
