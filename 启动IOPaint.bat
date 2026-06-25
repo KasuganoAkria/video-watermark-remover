@@ -9,7 +9,7 @@ echo 服务地址: http://127.0.0.1:8080
 echo 按 Ctrl+C 停止服务
 echo.
 
-cd /d "D:\vibe_project\水印"
+cd /d "%~dp0"
 call .\iopaint_env\Scripts\activate.bat
 iopaint start --model=lama --device=cuda --port=8080 --inbrowser
 pause

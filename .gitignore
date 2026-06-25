@@ -14,6 +14,7 @@ __pycache__/
 # OS
 .DS_Store
 Thumbs.db
+desktop.ini
 
 # Python
 *.egg-info/
@@ -25,3 +26,4 @@ output/
 _served.html
 processed_frames/
 _test_js.html
+docs/superpowers/

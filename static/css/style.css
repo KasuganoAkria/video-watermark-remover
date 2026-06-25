@@ -10,7 +10,7 @@
 }
 
 body {
-    font-family: 'Microsoft YaHei', sans-serif;
+    font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
     background: #0d0d0d;
     color: #eee;
     min-height: 100vh;

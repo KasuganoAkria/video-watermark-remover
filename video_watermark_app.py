@@ -701,7 +701,7 @@ def main():
             return
 
     print("\n" + "=" * 54)
-    print("  视频水印去除工具 — 交互式 Web (v4.6)")
+    print("  视频水印去除工具 — 交互式 Web (v4.7)")
     print("=" * 54)
     print(f"\n  浏览器打开: http://127.0.0.1:{PORT}")
     print("  支持: 时间轴拖动 | 画笔标记 | 范围选择 | 多次编辑\n")
