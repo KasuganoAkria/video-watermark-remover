@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>视频水印去除工具</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+
+<div class="topbar">
+    <h1>🎬 视频水印去除工具 v4.7</h1>
+    <span class="tag">多次编辑版</span>
+    <span class="flex-spacer"></span>
+    <span class="status" id="status">📂 请上传视频文件</span>
+</div>
+
+<div class="main">
+    <!-- ===== 左侧面板 ===== -->
+    <div class="panel">
+        <!-- 上传区 -->
+        <div class="card">
+            <label>📁 视频文件</label>
+            <div class="upload-zone" id="uploadZone">
+                <div class="upload-icon">📁</div>
+                <div class="upload-text">拖拽或点击上传视频</div>
+                <div class="upload-sub">支持 mp4 / avi / mkv / mov</div>
+                <input type="file" id="videoFile" accept="video/*" onchange="loadVideo(this)">
+            </div>
+            <div class="info-row"><span>分辨率</span><span id="infoRes">-</span></div>
+            <div class="info-row"><span>帧率</span><span id="infoFps">-</span></div>
+            <div class="info-row"><span>总帧数</span><span id="infoFrames">-</span></div>
+            <div class="info-row"><span>时长</span><span id="infoDuration">-</span></div>
+        </div>
+
+        <!-- 绘制工具 -->
+        <div class="card">
+            <label>🖌️ 绘制工具</label>
+            <div class="toolbar">
+                <button id="btnBrush" class="active" onclick="setTool('brush')">🖊 画笔</button>
+                <button id="btnEraser" onclick="setTool('eraser')">◻ 橡皮</button>
+                <button onclick="clearMask()">🗑 清除遮罩</button>
+            </div>
+            <span class="brush-size-label">画笔大小: <span id="sizeVal" style="color:#e94560">40</span> 像素</span>
+            <input type="range" id="brushSize" min="5" max="200" value="40" oninput="updateBrushSize()">
+        </div>
+
+        <!-- 处理操作 -->
+        <div class="card">
+            <label>🎯 处理范围</label>
+            <div class="range-row">
+                <span>从</span><input id="rangeStart" value="0" class="range-input">
+                <span>秒到</span><input id="rangeEnd" value="" class="range-input">
+                <span>秒</span>
+            </div>
+            <div class="range-hint">留空=处理整段视频</div>
+            <button class="btn btn-primary" id="btnApply" onclick="applyEdit()" disabled>🎯 应用到片段</button>
+            <button class="btn btn-export" id="btnExport" onclick="exportVideo()" disabled>📦 导出完整视频</button>
+            <button class="btn btn-danger" id="btnReset" onclick="resetEdits()" disabled>🗑 清除所有编辑</button>
+            <div class="progress-bar"><div class="progress-fill" id="progFill"></div></div>
+            <div class="prog-text" id="progText">等待开始...</div>
+        </div>
+
+        <!-- 编辑历史 -->
+        <div class="card">
+            <label style="margin-top:0">📋 编辑历史</label>
+            <div id="editHistoryList" style="max-height:160px;overflow-y:auto">
+                <span class="edit-empty">暂无编辑记录</span>
+            </div>
+        </div>
+
+        <!-- 使用说明 -->
+        <div class="card">
+            <div class="tip">
+                <strong>使用说明：</strong><br>
+                ① 上传视频 → 拖动时间轴<br>
+                ② 用画笔涂抹水印区域<br>
+                ③ 设置处理范围 → 点「应用到片段」<br>
+                ④ 移动到其他位置，重复②③<br>
+                ⑤ 拖动时间轴预览所有编辑<br>
+                ⑥ 满意后点「导出完整视频」<br><br>
+                <strong>快捷键：</strong>
+                空格=播放  Tab=看原图  B=画笔  E=橡皮<br>
+                ← → =逐帧  [ / ] =调大小  Ctrl+C=清除
+            </div>
+        </div>
+    </div>
+
+    <!-- ===== 右侧：画布 + 时间轴 ===== -->
+    <div class="right-area">
+        <div class="canvas-area" id="canvasContainer">
+            <canvas id="canvas"></canvas>
+            <div class="placeholder" id="placeholder">📂 拖拽视频到此处或点击左侧上传</div>
+        </div>
+
+        <!-- 时间轴 -->
+        <div class="timeline-box hidden" id="timelineBox">
+            <div class="timeline-play-row">
+                <span style="font-size:11px;color:#888">当前帧时刻:</span>
+                <span class="current-time-label" id="currentTimeLabel">00:00.0</span>
+                <button id="btnPlay" class="btn-go" onclick="togglePlay()" style="font-size:14px;padding:4px 14px;min-width:60px">▶ 播放</button>
+            </div>
+            <div class="timeline-row">
+                <span class="timeline-time">00:00</span>
+                <input type="range" id="timelineSlider" min="0" max="100" value="0" step="0.1" oninput="onTimelineScrub(this.value)">
+                <span class="timeline-time" id="endTimeLabel">00:00</span>
+            </div>
+            <div class="timeline-buttons-row">
+                <button class="btn-go" onclick="seekToPercent(0)">⏮ 开头</button>
+                <button class="btn-go" onclick="seekRelative(-1)">⏪ -1秒</button>
+                <button class="btn-go" onclick="seekRelative(1)">⏩ +1秒</button>
+                <button class="btn-go" onclick="seekToPercent(100)">⏭ 结尾</button>
+                <span class="flex-spacer"></span>
+                <button class="btn-go btn-range-set" onclick="setRangeFromCurrent()">📍 设为起始</button>
+                <button class="btn-go btn-range-set" onclick="setRangeEndFromCurrent()">📍 设为结尾</button>
+            </div>
+            <div id="timelineSegments" class="timeline-segments">
+                <div id="segmentBar" class="segment-bar"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>

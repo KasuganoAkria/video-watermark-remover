@@ -52,17 +52,28 @@ cd "D:/vibe_project/水印"
 
 ## 架构
 
-单文件全栈应用 `video_watermark_app.py`（~1150行）：FastAPI 后端 + 内嵌 HTML/JS 前端
+前后端分离项目（v4.6+）：
 
-### 为何不拆文件
+```
+video_watermark_app.py       (~710行) FastAPI 后端 — 纯 API 逻辑 + 内部函数
+templates/
+  index.html                 HTML 结构（~120行）
+static/
+  css/style.css              样式表（~240行）
+  js/app.js                  前端逻辑（~400行）
+```
 
-当初为了快速迭代保留了单文件结构。JS 嵌在 Python `"""..."""` 字符串中有严重转义陷阱，拆前后端已列入后续优化计划，**但目前改动前端时仍须注意 Python 转义问题**。
+FastAPI 通过 `StaticFiles` 挂载 `static/` 目录，`GET /` 读取 `templates/index.html` 返回。
+
+### 已解决：Python 转义问题
+
+**此问题已根除。** 前端文件独立后不再经过 Python `"""..."""` 字符串，转义 bug 不复存在。修改前端只需编辑对应的 `.html`/`.css`/`.js` 文件，刷新浏览器即可生效，无需重启后端。
 
 ### 后端 API 端点（全部在 8765 端口）
 
 | 端点 | 方法 | 用途 |
 |------|------|------|
-| `/` | GET | 服务完整 HTML 页面（内嵌 CSS+JS） |
+| `/` | GET | 服务 `templates/index.html`（独立前端文件，CSS/JS 通过 `/static/` 路由） |
 | `/api/upload` | POST | 上传视频，存入 `.uploads/`，返回宽高/帧率/帧数/时长 |
 | `/api/seek/{filename}/{seconds}` | GET | 获取指定秒的帧。**核心差异点**：先查 `frame_overrides`，命中返回 PNG，未命中读原始视频返回 JPEG |
 | `/api/apply` | POST | v4 核心：处理片段 → 写入 `processed_frames/` → 更新 `frame_overrides` → 不导出 |
@@ -118,16 +129,21 @@ current_job = {}       # v3 遗留，v4 不再使用
 
 ```
 水印/
-├── iopaint_env/            # Python 3.11 虚拟环境（gitignore）
-├── .uploads/               # 上传的视频缓存（gitignore）
-├── output/                 # 导出视频输出（gitignore）
-├── processed_frames/       # v4 编辑中间帧持久目录（gitignore）
-├── video_watermark_app.py  # 主程序（全栈单文件）
-├── video_watermark_remove.py      # v2 命令行批量脚本（已弃用）
+├── iopaint_env/                  # Python 3.11 虚拟环境（gitignore）
+├── .uploads/                     # 上传的视频缓存（gitignore）
+├── output/                       # 导出视频输出（gitignore）
+├── processed_frames/             # v4 编辑中间帧持久目录（gitignore）
+├── templates/
+│   └── index.html                # 前端 HTML 模板（~120行）
+├── static/
+│   ├── css/style.css             # 样式表（~240行）
+│   └── js/app.js                 # 前端逻辑（~400行）
+├── video_watermark_app.py        # 主程序 — FastAPI 后端（~710行）
+├── video_watermark_remove.py     # v2 命令行批量脚本（已弃用）
 ├── video_watermark_interactive.py # v2 交互式命令行（已弃用）
-├── 启动IOPaint.bat         # 单独启动 IOPaint（仅调试用）
-├── 视频去水印.bat           # 一键启动（主入口）
-└── CLAUDE.md               # 本文档
+├── 启动IOPaint.bat               # 单独启动 IOPaint（仅调试用）
+├── 视频去水印.bat                 # 一键启动（主入口）
+└── CLAUDE.md                     # 本文档
 ```
 
 ### 用户交互流程
@@ -167,24 +183,11 @@ current_job = {}       # v3 遗留，v4 不再使用
 
 ## 已知陷阱（按影响严重程度排序）
 
-### 1. Python `"""..."""` 转义问题 — 最隐蔽
+### 1. Python `"""..."""` 转义问题 — ✅ 已根治（v4.6+）
 
-HTML/JS 嵌在 Python 三引号字符串 `"""..."""` 中。`\'` 会被 Python 解释为转义序列变成裸 `'`，导致 JS 字符串断裂。
+前端文件已独立于 Python 之外（`templates/index.html` + `static/css/style.css` + `static/js/app.js`），转义问题不复存在。修改前端直接编辑独立文件，刷新浏览器即可，无需重启后端。
 
-**症状**：页面加载后"什么都没反应"，canvas 黑屏，按钮无响应，F12 控制台报 `SyntaxError: Unexpected string`。
-
-**历史**：v4 的 `renderEditHistoryPanel` 中 `` undoEdit(\''+e.id+'\') `` 被 Python 吃掉反斜杠变成 `undoEdit(''+e.id+'')`，JS 解析失败，整个页面瘫痪。
-
-**解决方案**：**严禁在 JS 单引号字符串中使用 `\'`**。用 `data-xxx` 属性 + `this.dataset.xxx` 传参：
-```python
-# 错误（BUG）:
-h+='<button onclick="undoEdit(\''+e.id+'\')">撤销</button>';
-
-# 正确（FIX）:
-h+='<button data-eid="'+e.id+'" onclick="undoEdit(this.dataset.eid)">撤销</button>';
-```
-
-类似问题：Python `"""` 中的 `\n` 会变成真实换行，JS 单引号字符串不能跨行。需要 `\\n` 字面传递给 JS。
+历史记录：JS 嵌在 Python `"""` 三引号时，`\'` 被 Python 解释为转义（`\'` → `'`），导致 `undoEdit(\''+e.id+'\')` → `undoEdit(''+e.id+'')`，页面瘫痪。当时用 `data-eid` + `this.dataset.eid` 绕过了这个问题。
 
 ### 2. `cv2.imwrite` 中文路径静默失败
 
@@ -271,17 +274,15 @@ print(requests.get(f'http://127.0.0.1:8765/api/seek/{fn}/0').headers['content-ty
 # 查编辑历史
 curl http://127.0.0.1:8765/api/edits/{filename}
 
-# JS 语法验证（需要 Node.js）
-curl -s http://127.0.0.1:8765 > _s.html
-python -c "import re; open('_c.js','w').write(re.search(r'<script>(.*?)</script>',open('_s.html').read(),re.DOTALL).group(1))"
-node _c.js    # 应输出 document is not defined ，而不是 SyntaxError
+# JS 语法验证（需要 Node.js — 前端已是独立文件，可直接检查）
+node static/js/app.js
 ```
 
 ## 后续优化方向（已讨论，未实现）
 
 以下在对话中讨论并确认了优先级，但尚未执行：
 
-1. **分离前后端文件**：HTML/JS/CSS 拆出独立文件，FastAPI 用 Jinja2 渲染 + static mount，彻底告别 Python 转义问题。
+1. ✅ **分离前后端文件**：已完成（v4.6+）。HTML/CSS/JS 已拆出到 `templates/` + `static/`。
 2. **编辑历史持久化**：每次 apply/undo 序列化到 `processed_frames/{stem}/session.json`，重启可恢复。
 3. **自动清理上传缓存**：.uploads 超过 24h 自动删除。
 4. **遮罩预设模板**：左上角/右下角/底部横条一键生成遮罩。

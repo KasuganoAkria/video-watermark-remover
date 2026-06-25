@@ -1,0 +1,644 @@
+/* ============================================
+   视频水印去除工具 — 样式表 (v4.6)
+   ============================================ */
+
+/* === 基础重置 === */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: 'Microsoft YaHei', sans-serif;
+    background: #1a1a2e;
+    color: #eee;
+    min-height: 100vh;
+    overflow: hidden;
+}
+
+/* === 顶部栏 === */
+.topbar {
+    background: #16213e;
+    padding: 8px 20px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    border-bottom: 2px solid #0f3460;
+    height: 48px;
+}
+
+.topbar h1 {
+    font-size: 17px;
+    color: #e94560;
+    white-space: nowrap;
+}
+
+.topbar .tag {
+    font-size: 10px;
+    background: #0f3460;
+    padding: 2px 8px;
+    border-radius: 10px;
+    color: #aaa;
+    white-space: nowrap;
+}
+
+.topbar .status {
+    font-size: 12px;
+    color: #4ecca3;
+    flex: 1;
+    text-align: right;
+}
+
+/* === 主布局 === */
+.main {
+    display: flex;
+    height: calc(100vh - 48px);
+}
+
+/* === 左侧控制面板 === */
+.panel {
+    width: 260px;
+    min-width: 260px;
+    background: #16213e;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    border-right: 1px solid #0f3460;
+}
+
+.panel label {
+    font-size: 11px;
+    color: #888;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    font-weight: bold;
+    margin-top: 2px;
+}
+
+/* === 右侧画布区 + 时间轴 === */
+.right-area {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: #1e1e36;
+}
+
+.canvas-area {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+    min-height: 200px;
+    transition: background 0.2s, border-color 0.2s;
+}
+
+.canvas-area.drag-target {
+    background: rgba(233, 69, 96, 0.06);
+    outline: 3px dashed #e94560;
+    outline-offset: -8px;
+}
+
+canvas {
+    border: 1px solid #555;
+    cursor: crosshair;
+    background: #fff;
+    display: block;
+}
+
+.placeholder {
+    color: #777;
+    font-size: 15px;
+    text-align: center;
+    pointer-events: none;
+    position: absolute;
+}
+
+/* === 底部时间轴 === */
+.timeline-box {
+    background: #16213e;
+    border-top: 2px solid #0f3460;
+    padding: 10px 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.timeline-box.hidden {
+    display: none;
+}
+
+.timeline-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.timeline-row input[type=range] {
+    flex: 1;
+    accent-color: #e94560;
+}
+
+.timeline-time {
+    font-size: 11px;
+    color: #aaa;
+    min-width: 50px;
+    text-align: center;
+}
+
+.timeline-range-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: #888;
+}
+
+.timeline-range-row input {
+    width: 65px;
+    padding: 3px 6px;
+    background: #1a1a2e;
+    border: 1px solid #444;
+    border-radius: 4px;
+    color: #eee;
+    font-size: 11px;
+    text-align: center;
+}
+
+.timeline-range-row span {
+    color: #666;
+}
+
+.btn-go {
+    background: #e94560;
+    color: #fff;
+    border: none;
+    padding: 4px 12px;
+    border-radius: 4px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.current-time-label {
+    font-size: 13px;
+    color: #e94560;
+    font-weight: bold;
+}
+
+/* === 通用组件 === */
+.btn {
+    width: 100%;
+    padding: 9px;
+    border: none;
+    border-radius: 7px;
+    font-size: 13px;
+    cursor: pointer;
+    font-weight: bold;
+    transition: 0.15s;
+}
+
+.btn-primary {
+    background: #e94560;
+    color: #fff;
+}
+
+.btn-primary:hover {
+    background: #ff6b81;
+}
+
+.btn-primary:disabled {
+    background: #444;
+    color: #888;
+    cursor: not-allowed;
+}
+
+.toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.toolbar button {
+    padding: 5px 10px;
+    border: 1px solid #444;
+    background: #1a1a2e;
+    color: #ccc;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 11px;
+    transition: 0.15s;
+}
+
+.toolbar button:hover {
+    background: #0f3460;
+    border-color: #e94560;
+}
+
+.toolbar button.active {
+    background: #e94560;
+    color: #fff;
+    border-color: #e94560;
+}
+
+/* === 表单元素 === */
+input[type=range] {
+    accent-color: #e94560;
+    width: 100%;
+}
+
+input[type=file] {
+    width: 100%;
+    padding: 7px;
+    background: #1a1a2e;
+    border: 1px dashed #555;
+    border-radius: 5px;
+    color: #ccc;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+input[type=file]:hover {
+    border-color: #e94560;
+}
+
+/* === 进度条 === */
+.progress-bar {
+    width: 100%;
+    height: 5px;
+    background: #0f3460;
+    border-radius: 3px;
+    overflow: hidden;
+    margin-top: 2px;
+}
+
+.progress-fill {
+    height: 100%;
+    background: #e94560;
+    width: 0%;
+    transition: width 0.3s;
+}
+
+/* === 信息行 === */
+.info-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #888;
+}
+
+.tip {
+    font-size: 11px;
+    color: #777;
+    line-height: 1.5;
+    margin-top: 2px;
+}
+
+/* ================================================
+   v4.7 UI Enhancements: Toast, Modal, Cards, Upload
+   ================================================ */
+
+/* === Toast 通知 === */
+.toast-container {
+    position: fixed;
+    top: 56px;
+    right: 16px;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.toast {
+    pointer-events: auto;
+    padding: 10px 16px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #fff;
+    max-width: 360px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+    animation: toastSlideIn 0.25s ease-out;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.toast.success { background: #1e8a4e; }
+.toast.error   { background: #c0392b; }
+.toast.warning { background: #d4780a; }
+.toast.info    { background: #2471a3; }
+
+.toast.removing {
+    animation: toastSlideOut 0.2s ease-in forwards;
+}
+
+@keyframes toastSlideIn {
+    from { transform: translateX(120%); opacity: 0; }
+    to   { transform: translateX(0);    opacity: 1; }
+}
+@keyframes toastSlideOut {
+    from { transform: translateX(0);    opacity: 1; }
+    to   { transform: translateX(120%); opacity: 0; }
+}
+
+/* === Modal 确认对话框 === */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 9998;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: modalFadeIn 0.15s ease-out;
+}
+
+.modal-dialog {
+    background: #1e1e3a;
+    border: 1px solid #0f3460;
+    border-radius: 10px;
+    padding: 24px 28px;
+    min-width: 320px;
+    max-width: 440px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+
+.modal-dialog p {
+    font-size: 14px;
+    color: #ddd;
+    line-height: 1.6;
+    margin-bottom: 20px;
+    white-space: pre-wrap;
+}
+
+.modal-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.modal-buttons button {
+    padding: 8px 22px;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: 0.15s;
+}
+
+.modal-btn-cancel {
+    background: #2a2a4a;
+    color: #aaa;
+}
+.modal-btn-cancel:hover {
+    background: #3a3a5a;
+    color: #eee;
+}
+
+.modal-btn-confirm {
+    background: #e94560;
+    color: #fff;
+}
+.modal-btn-confirm:hover {
+    background: #ff6b81;
+}
+
+@keyframes modalFadeIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+/* === 上传拖拽区域 === */
+.upload-zone {
+    border: 2px dashed #555;
+    border-radius: 8px;
+    padding: 16px 12px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.upload-zone:hover,
+.upload-zone.drag-over {
+    border-color: #e94560;
+    background: rgba(233, 69, 96, 0.08);
+}
+
+.upload-zone .upload-icon {
+    font-size: 24px;
+    margin-bottom: 4px;
+}
+
+.upload-zone .upload-text {
+    font-size: 12px;
+    color: #ccc;
+    font-weight: 500;
+}
+
+.upload-zone .upload-sub {
+    font-size: 10px;
+    color: #777;
+    margin-top: 2px;
+}
+
+.upload-zone input[type=file] {
+    display: none;
+}
+
+/* === 面板卡片 === */
+.card {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: 8px;
+    padding: 10px;
+}
+
+.card label:first-child {
+    margin-top: 0;
+}
+
+/* === 编辑历史列表 === */
+.edit-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 3px 0;
+    border-bottom: 1px solid #1a1a2e;
+}
+
+.edit-item-label {
+    font-size: 11px;
+    color: #aaa;
+}
+
+.edit-undo-btn {
+    background: #e94560;
+    color: #fff;
+    border: none;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10px;
+    cursor: pointer;
+    transition: 0.15s;
+}
+
+.edit-undo-btn:hover {
+    background: #ff6b81;
+}
+
+.edit-empty {
+    color: #666;
+    font-size: 11px;
+}
+
+/* === 工具区域 === */
+.brush-size-label {
+    font-size: 11px;
+    color: #888;
+}
+
+/* === 处理范围 === */
+.range-row {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    font-size: 11px;
+    color: #888;
+}
+
+.range-input {
+    width: 60px;
+    padding: 4px 6px;
+    background: #1a1a2e;
+    border: 1px solid #444;
+    border-radius: 4px;
+    color: #eee;
+    font-size: 11px;
+    text-align: center;
+}
+
+.range-hint {
+    font-size: 10px;
+    color: #666;
+}
+
+/* === 按钮变体 === */
+.btn-export {
+    background: #0f3460;
+    color: #4ecca3;
+}
+
+.btn-export:hover:not(:disabled) {
+    background: #13407a;
+}
+
+.btn-danger {
+    background: #2a1a1a;
+    color: #e94560;
+    font-size: 11px;
+    padding: 5px;
+}
+
+.btn-danger:hover:not(:disabled) {
+    background: #3a1a1a;
+}
+
+.btn-range-set {
+    background: #0f3460;
+}
+
+.btn-range-set:hover {
+    background: #13407a;
+}
+
+/* === 进度文本 === */
+.prog-text {
+    font-size: 11px;
+    color: #888;
+    text-align: center;
+}
+
+/* === 弹性占位 === */
+.flex-spacer {
+    flex: 1;
+}
+
+/* === 时间轴行 === */
+.timeline-play-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.timeline-buttons-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.timeline-segments {
+    position: relative;
+    height: 6px;
+    background: #1a1a2e;
+    border-radius: 3px;
+    overflow: hidden;
+    margin-top: 2px;
+}
+
+.segment-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    width: 100%;
+}
+
+/* === 字体层级调整 === */
+.panel label {
+    font-size: 12px;
+}
+
+/* === 按钮交互增强 === */
+.btn:not(:disabled):hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(233, 69, 96, 0.2);
+}
+
+.btn:not(:disabled):active {
+    transform: translateY(0);
+    box-shadow: none;
+}
+
+.btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.btn-go {
+    transition: 0.15s;
+}
+
+.btn-go:not(:disabled):hover {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 8px rgba(233, 69, 96, 0.25);
+}
+
+.btn-go:not(:disabled):active {
+    transform: translateY(0);
+}
+
+.toolbar button:not(.active):hover {
+    transform: translateY(-1px);
+}
+
+/* === 状态栏增强 === */
+.topbar .status {
+    font-size: 13px;
+}
